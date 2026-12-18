@@ -147,10 +147,20 @@ no-slip boundary condition). Measured directly at the metric this penalty target
 
 The penalty made the targeted quantity more than twice as bad, and a sweep of
 weights (0.1 to 100) showed held-out accuracy degrading as the weight
-increased, and the largest weight visibly failing to improve between epochs. The cause could be that all four output channels are produced from the same shared message-passing
-layers, so a loss term that only touches 2 channels at ~0.5% of nodes creates gradient
-interference in that shared representation rather than a clean, isolated improvement. The
-penalty was not used in the final GNN for this reason.
+increased, and the largest weight visibly failing to improve between epochs.
+
+**Why: the penalty had the wrong target.** It was written as `(out[surface, 0:2] ** 2).mean()`,
+which pushes the model's *normalised* output to 0. But the model works in normalised units,
+where 0 means the training mean, not zero: the mean velocity is (42.5, 9.8) m/s, so
+normalised 0 is |v| = 43.6 m/s. The 42.4 m/s measured with the penalty is that value: the
+penalty did exactly what it was written to do, toward the wrong target. Physical zero is
+`-target_mean / target_std` in normalised units, which is what the training target already
+holds at the wall. The penalty now penalises the distance to that (`engine.gnn_loss`),
+and has not been re-run yet. I had first explained the result as gradient interference
+between the four channels sharing one network. The bug explains the measured wall speed
+directly, so that explanation is not needed.
+
+The penalty was not used in the final GNN.
 
 ## Limitations
 
@@ -165,8 +175,8 @@ penalty was not used in the final GNN for this reason.
 - **Limited hyperparameter search.** Grid resolution was chosen from a small, quick sweep
   on 3 simulations; neither model's architecture hyperparameters (hidden channels, depth,
   learning rate) were swept systematically.
-- **The no-slip penalty was only tested on the GNN**, at one narrow weight range, on a
-  100-simulation subset for 15 epochs. It was not validated at full scale, and not tried on the FNO.
+- **The no-slip penalty experiment above used the wrong target** (normalised zero, i.e. the
+  mean velocity). The corrected penalty has not been re-run, and it was never tried on the FNO.
 - **No uncertainty quantification.** Both models produce point predictions only.
 
 ## Future work
@@ -178,9 +188,10 @@ penalty was not used in the final GNN for this reason.
   The mesh graph has a smaller receptive field than k-NN, so this likely needs more
   message-passing blocks than the current 4.
 - Per-channel loss weighting, rather than one weight map/penalty shared identically across
-  all four outputs, to avoid the cross-channel interference seen in both the density-weighted
-  FNO (`vy` regression) and the no-slip penalty (negative result overall).
-- A properly scoped no-slip (or divergence-free) constraint experiment: full-scale
+  all four outputs, to avoid the cross-channel interference seen in the density-weighted
+  FNO (`vy` regression).
+- Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
+  experiment (no-slip or divergence-free): full-scale
   training, a wider weight sweep, and a warmup schedule that introduces the penalty only
   after the main objective has stabilised.
 - Investigate the angle-of-attack correlation further — e.g. reweighted sampling of
