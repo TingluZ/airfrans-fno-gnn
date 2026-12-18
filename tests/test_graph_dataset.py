@@ -40,3 +40,27 @@ def test_works_when_ids_exceed_int32_key_range():
     ei = edges_from_quads(np.array([[n - 4, n - 3, n - 2, n - 1]], dtype=np.uint32), n_nodes=n)
     assert ei.max().item() == n - 1
     assert ei.shape[1] == 8
+
+
+def test_graph_cache_builds_once_and_round_trips(tmp_path, monkeypatch):
+    import torch
+    from torch_geometric.data import Data
+
+    import afrans.graph_dataset as gd
+
+    calls = []
+
+    def fake_build(name, normaliser, k, graph):
+        calls.append(name)
+        return Data(x=torch.randn(5, 7), edge_index=torch.tensor([[0, 1], [1, 0]]),
+                    y=torch.randn(5, 4), pos=torch.randn(5, 2),
+                    surface=torch.tensor([True, False, False, False, False]))
+
+    monkeypatch.setattr(gd, "build_graph", fake_build)
+    ds = gd.AirfRANSGraphDataset(["sim_a"], normaliser=None, cache_dir=tmp_path / "knn8")
+    first, second = ds[0], ds[0]
+
+    assert calls == ["sim_a"]  # the second epoch reads the file
+    assert second.edge_index.dtype == torch.long  # stored as int32, PyG needs int64
+    for key in ("x", "edge_index", "y", "pos", "surface"):
+        assert torch.equal(first[key], second[key])

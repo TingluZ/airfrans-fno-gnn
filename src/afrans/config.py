@@ -119,6 +119,8 @@ class TrainConfig:
     device: str = "auto"              # resolved to cuda/mps/cpu in engine.py
     num_workers: int = 0
     no_slip_weight: float = 0.0
+    surface_weight: float = 0.0       # GNN only: loss = all-points MSE + surface_weight * surface MSE
+    global_context: int = 0           # GNN only: width of the pooled airfoil-shape vector (0 = off)
     tag: str = ""                      # e.g. "smoke" -- throwaway/debug runs, folded into run_name
 
     def run_name(self, grid_cfg=None):
@@ -129,8 +131,11 @@ class TrainConfig:
             return (f"{self.model}_h{self.hidden_channels}_m{modes}"
                     f"_lr{self.lr:g}_s{self.seed}{tag}_{grid_cfg.tag}{extra}")
         ns_tag = "" if self.no_slip_weight == 0 else f"_ns{self.no_slip_weight:g}"
+        sw_tag = "" if self.surface_weight == 0 else f"_sw{self.surface_weight:g}"
+        gc_tag = "" if self.global_context == 0 else f"_gc{self.global_context}"
         g = f"k{self.k_neighbors}" if self.graph == "knn" else self.graph
-        return f"{self.model}_h{self.hidden_channels}_l{self.n_layers}_{g}_lr{self.lr:g}_s{self.seed}{ns_tag}{extra}"
+        return (f"{self.model}_h{self.hidden_channels}_l{self.n_layers}_{g}{gc_tag}_lr{self.lr:g}"
+                f"_s{self.seed}{ns_tag}{sw_tag}{extra}")
 
     def to_dict(self):
         return asdict(self)

@@ -1,5 +1,17 @@
+"""
+Train the GraphSAGE surrogate
+
+    python scripts/train_gnn.py --limit 20 --epochs 2                 # smoke test
+    python scripts/train_gnn.py                                       # the published baseline
+    python scripts/train_gnn.py --surface-weight 1 --global-context 16 --seed 1 --device cuda \
+        --graph-cache /content/graphs                                 # force-aware run on Colab
+
+See docs/retrain-for-forces.md for the plan and what each flag is for.
+"""
+
 import argparse
 import json
+from pathlib import Path
 
 import torch
 from torch_geometric.loader import DataLoader
@@ -26,6 +38,14 @@ def main():
                    help="worker processes to prefetch/build graphs in parallel with training")
     p.add_argument("--seed", type=int)
     p.add_argument("--no-slip-weight", type=float)
+    p.add_argument("--surface-weight", type=float,
+                   help="loss = MSE(all points) + w * MSE(surface points); try 1")
+    p.add_argument("--global-context", type=int,
+                   help="width of the pooled airfoil-shape vector given to every node; try 16")
+    p.add_argument("--device", default="cpu",
+                   help="cpu (default, as the published runs), cuda on Colab, or auto")
+    p.add_argument("--graph-cache", metavar="DIR",
+                   help="save built graphs here and reuse them from epoch 2 on (~16 GB)")
     p.add_argument("--tag", help="checkpoint filename suffix, e.g. 'ns_sweep_1'. "
                    "Defaults to 'smoke' whenever --limit is used, so a throwaway "
                    "run can never silently collide with a real checkpoint's filename.")
@@ -43,11 +63,13 @@ def main():
         "graph": args.graph,
         "num_workers": args.num_workers,
         "seed": args.seed,
-        "no_slip_weight": args.no_slip_weight
+        "no_slip_weight": args.no_slip_weight,
+        "surface_weight": args.surface_weight,
+        "global_context": args.global_context,
     }
 
     train_cfg = TrainConfig(**{k: v for k, v in overrides.items() if v is not None},
-                            model="gnn", device="cpu", tag=tag)
+                            model="gnn", device=args.device, tag=tag)
     torch.manual_seed(train_cfg.seed)
 
     norm =Normaliser()
@@ -59,8 +81,14 @@ def main():
         train_names = train_names[:args.limit]
         val_names = val_names[:max(1, args.limit // 9)]
 
-    train_ds = AirfRANSGraphDataset(train_names, norm, k=train_cfg.k_neighbors, graph=train_cfg.graph)
-    val_ds = AirfRANSGraphDataset(val_names, norm, k=train_cfg.k_neighbors, graph=train_cfg.graph)
+    cache = None
+    if args.graph_cache:
+        g = f"knn{train_cfg.k_neighbors}" if train_cfg.graph == "knn" else train_cfg.graph
+        cache = Path(args.graph_cache) / g   # graphs don't depend on the model, only on these
+    train_ds = AirfRANSGraphDataset(train_names, norm, k=train_cfg.k_neighbors,
+                                    graph=train_cfg.graph, cache_dir=cache)
+    val_ds = AirfRANSGraphDataset(val_names, norm, k=train_cfg.k_neighbors,
+                                  graph=train_cfg.graph, cache_dir=cache)
     print(f"train {len(train_ds)} sims, val {len(val_ds)} sims, graph={train_cfg.graph}")
 
     train_loader = DataLoader(train_ds, batch_size=train_cfg.batch_size, shuffle=True, num_workers = train_cfg.num_workers)

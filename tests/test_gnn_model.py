@@ -1,0 +1,79 @@
+import pytest
+import torch
+from torch_geometric.data import Batch, Data
+
+from afrans.config import N_TARGETS
+from afrans.engine import gnn_forward, gnn_loss
+from afrans.graph_dataset import knn_edges
+from afrans.models.gnn import GNN
+
+
+def _sim(seed, n=200, n_surf=20):
+    """a tiny random 'simulation' whose first n_surf nodes are the surface"""
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn(n, 7, generator=g)
+    pos = x[:, :2]
+    surface = torch.arange(n) < n_surf
+    return Data(x=x, edge_index=knn_edges(pos.numpy(), k=4), y=torch.randn(n, N_TARGETS, generator=g),
+                surface=surface, pos=pos)
+
+
+def test_global_context_model_needs_the_surface_mask():
+    model = GNN(8, 2, global_context=4)
+    d = _sim(0)
+    with pytest.raises(ValueError, match="surface"):
+        model(d.x, d.edge_index)
+
+
+def test_batched_graphs_get_their_own_context():
+    """Two simulations in one mini-batch must each be pooled over their own
+    surface only: the batched prediction equals each graph run alone."""
+    torch.manual_seed(0)
+    model = GNN(8, 2, global_context=4).eval()
+    a, b = _sim(1), _sim(2)
+    batch = Batch.from_data_list([a, b])
+    with torch.no_grad():
+        both = gnn_forward(model, batch)
+        alone = torch.cat([model(d.x, d.edge_index, surface=d.surface) for d in (a, b)])
+    torch.testing.assert_close(both, alone)
+
+
+def test_context_lets_a_node_see_the_shape_beyond_its_receptive_field():
+    """The reason the context exists: change only the surface points, and a
+    node far outside the 2-layer neighbourhood of every surface node must
+    change its prediction. Without the context it cannot."""
+    n = 50
+    x = torch.randn(n, 7, generator=torch.Generator().manual_seed(3))
+    x[:, 0], x[:, 1] = torch.linspace(0, 1, n), 0.0  # points on a line: a chain graph
+    edge_index = knn_edges(x[:, :2].numpy(), k=2)
+    surface = torch.arange(n) < 3  # "airfoil" at one end, node n-1 is ~45 hops away
+    moved = x.clone()
+    moved[surface, 5] += 0.5  # change only the surface normals
+
+    with torch.no_grad():
+        for global_context, should_change in ((0, False), (4, True)):
+            torch.manual_seed(0)
+            model = GNN(8, 2, global_context=global_context).eval()
+            y0 = model(x, edge_index, surface=surface)[-1]
+            y1 = model(moved, edge_index, surface=surface)[-1]
+            assert (not torch.allclose(y0, y1)) == should_change
+
+
+def test_surface_weight_adds_the_surface_mse():
+    d = _sim(4)
+    out = torch.zeros_like(d.y)
+    plain = gnn_loss(out, d)
+    weighted = gnn_loss(out, d, surface_weight=2.0)
+    expected = plain + 2.0 * (d.y[d.surface] ** 2).mean()
+    torch.testing.assert_close(weighted, expected)
+
+
+def test_no_slip_penalty_targets_physical_zero_not_normalised_zero():
+    """In normalised units the wall's zero velocity is -mean/std (about
+    (-1.4, -0.3) with the AirfRANS normaliser), not 0. The earlier penalty
+    pushed outputs to 0, i.e. to the dataset's mean velocity (~43 m/s).
+    A prediction equal to the target must cost nothing extra."""
+    d = _sim(5)
+    d.y[d.surface, 0:2] = torch.tensor([-1.43, -0.32])
+    out = d.y.clone()
+    assert gnn_loss(out, d, no_slip_weight=10.0).item() == 0.0

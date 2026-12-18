@@ -1,0 +1,160 @@
+# Retraining the GNN for lift and drag
+
+The published k-NN GraphSAGE (`gnn_h32_l4_k8_lr0.001_s42`) has good field errors but
+unusable forces. aero-lab-agent's validation on 20 test airfoils (its
+`docs/validation/2026-12-18-gnn-vs-cfd.md`) found a mean |Cl error| of 0.25, against 0.06
+for thin-airfoil theory, and Cd often negative. This page explains why, what the code now
+offers to fix it, and how to run the experiments on a Mac or on Colab.
+
+## Why the forces are wrong
+
+Measured on the same 20 cases (December 2026):
+
+| finding | number | what it means |
+|---|---|---|
+| points within 0.001 chord of the wall | 29% of the mesh | the plain MSE is *not* dominated by the far field; the near-wall region already gets lots of weight |
+| surface points | ~0.6% of the mesh | the only points lift and drag are integrated over carry almost no weight in the loss |
+| how far a surface node sees after 4 k-NN hops | ~0.0001 chord | a wall node cannot know the airfoil's camber or thickness |
+| Cl with GNN pressure + CFD velocity | 0.520 vs 0.518 GNN-only (case 2, CFD 0.750) | the lift error is entirely pressure |
+| wall speed | 0.08-0.22 U (CFD: 0) | the viscous drag, from the velocity gradient at the wall, is 2 to 10x too high (depending on how the gradient is computed) |
+| pressure drag | as low as -0.09 (CFD: +0.003 to +0.007) | it is a small difference of large pressure forces, so small pressure errors flip its sign |
+
+Pressure is elliptic: the pressure at one point on the surface depends on the whole body.
+With a receptive field of 0.0001 chord, the model can only guess it from the local position
+and normal. That is why cambered airfoils lose the most lift (NACA 6608: CFD 0.47, GNN -0.06).
+A loss change alone can't add information the model never sees.
+
+### A bug in the earlier no-slip experiment
+
+The README's no-slip penalty (`(out[surface, 0:2] ** 2).mean()`) pushed the *normalised*
+output to 0. In normalised units, 0 is the dataset's mean velocity, (42.5, 9.8) m/s, so
+|v| = 43.6 m/s. The README measured a wall speed of 42.4 m/s with the penalty: the penalty
+did exactly what it was written to do, toward the wrong target. Physical zero is
+`-target_mean / target_std`, which is what `batch.y` already holds at the wall. The penalty
+now targets that (`engine.gnn_loss`), and the README's "gradient interference" explanation
+should be revisited.
+
+## What's new in the code
+
+| flag (`scripts/train_gnn.py`) | what it does | code |
+|---|---|---|
+| `--surface-weight W` | loss = MSE(all points) + W * MSE(surface points). W=1 gives the 0.6% of surface points as much weight as everything else, the split AirfRANS's own baselines use | `engine.gnn_loss` |
+| `--global-context D` | a PointNet-style encoder: MLP on each surface point's (x, y, nx, ny), mean- and max-pooled per airfoil, appended to every node. Every point then knows the shape | `models/gnn.py` |
+| `--device cuda` | train on a GPU (Colab). The default stays `cpu` | |
+| `--graph-cache DIR` | save each built graph the first time, read it after. ~20 MB per sim, ~16 GB for the training set | `graph_dataset.AirfRANSGraphDataset` |
+
+`scripts/evaluate_gnn.py` now also reports, per run:
+
+- **Cl and Cd**, integrated with AirfRANS's own `Simulation.force_coefficient` from the
+  predicted fields and from the CFD solution (`afrans/forces.py`): MAE, Spearman rank
+  correlation (does it order designs right), number of negative Cd, and the pressure vs
+  viscous split of Cd.
+- **wall speed / U** (no-slip says 0).
+- with several `--checkpoint`s, **the seed ensemble**: the mean of the members' fields, and
+  whether the Cl spread across members goes with the error (Spearman > 0 means the spread
+  can flag bad answers; that is the signal aero-lab-agent's trust gate needs).
+- `--split test` evaluates on the 200 test simulations instead of the validation split.
+
+Checked against aero-lab-agent's judge on two real cases (test cases 2 and 19): CFD Cl
+0.750 / 1.222 and Cd 0.0093 / 0.0132 match its table to the last digit or one off, and the
+published GNN's Cl, 0.517 / 1.018, is within 0.007 of it. The GNN's viscous drag
+differs more (AirfRANS computes the wall gradient on the mesh cells; aero-lab-agent fits it from
+the nearest points), so compare Cd within one tool, not across them.
+
+`scripts/export_serving.py` takes several `--checkpoint`s (a seed ensemble goes to
+`members/`) and `--revision` to upload to a branch of the Hub repo.
+
+## The experiment plan
+
+Every step after 0 is a choice point: look at the numbers before going on.
+
+**0. The "before" numbers** (Mac):
+
+```bash
+python scripts/evaluate_gnn.py --split test --out results_gnn_test_baseline.json
+```
+
+**1. Ablation on a subset** (4 runs, 100 training sims, 15 epochs, same as the earlier no-slip
+test). Each run is about 1/7 of a full run's sims for 30% of its epochs.
+
+```bash
+for flags in "" "--surface-weight 1" "--global-context 16" "--surface-weight 1 --global-context 16"; do
+  python scripts/train_gnn.py --limit 100 --epochs 15 --tag abl $flags
+done
+# then, for each checkpoint in checkpoints/*_abl.pt:
+python scripts/evaluate_gnn.py --checkpoint checkpoints/<run>_abl.pt --limit 40 --out results_<run>.json
+```
+
+`--limit 100` also limits validation to 11 sims; `--limit 40` on evaluate checks 40 val sims.
+What to look at: Cl MAE and negative-Cd count first, field errors second. Expect the
+global context to move Cl and the surface weight to move wall speed and viscous Cd.
+
+**2. Full training of the winner, 3 seeds** (Colab recommended):
+
+```bash
+for seed in 42 43 44; do
+  python scripts/train_gnn.py --surface-weight 1 --global-context 16 --seed $seed \
+      --device cuda --graph-cache /content/graphs
+done
+```
+
+**3. Test set, single model and ensemble:**
+
+```bash
+python scripts/evaluate_gnn.py --split test --checkpoint checkpoints/<run>_s42.pt
+python scripts/evaluate_gnn.py --split test --checkpoint checkpoints/<run>_s4{2,3,4}.pt \
+    --out results_gnn_test_ensemble.json
+```
+
+**4. Export to a branch of the Hub repo** (so aero-lab-agent, which reads `main` and can't
+run the global context yet, keeps working):
+
+```bash
+python scripts/export_serving.py --out serving_artifacts_v2 \
+    --checkpoint checkpoints/<run>_s42.pt checkpoints/<run>_s43.pt checkpoints/<run>_s44.pt \
+    --upload tingluzhang/airfrans-gnn --revision forces-v2
+```
+
+aero-lab-agent then needs its NumPy model to learn the context encoder and to read
+`members/`; its `scripts/validate_gnn.py` is the final judge.
+
+## Running on Colab
+
+A T4 runtime is enough: the model is tiny, so the GPU mostly waits on data loading. That is
+what `--graph-cache` is for: epoch 1 builds and saves the graphs (~1 s each), later epochs only
+read them. Time the first two epochs before committing to 50 epochs x 3 seeds.
+
+```python
+# 1. code (the branch until it is merged)
+!git clone -b claude/project-thread-2vqt4t https://github.com/TingluZ/airfrans-fno-gnn.git
+%cd airfrans-fno-gnn
+!pip -q install torch_geometric airfrans huggingface_hub
+!pip -q install --no-deps -e .
+
+# 2. data: AirfRANS (~9 GB download) and the training normaliser (same file the API uses)
+import airfrans as af
+af.dataset.download(root="data", file_name="Dataset", unzip=True, OpenFOAM=False)
+from huggingface_hub import hf_hub_download
+import shutil, os
+os.makedirs("data/cache", exist_ok=True)
+shutil.copy(hf_hub_download("tingluzhang/airfrans-gnn", "normaliser.npz"), "data/cache/normaliser.npz")
+
+# 3. keep checkpoints on Drive, so a disconnect doesn't lose them
+from google.colab import drive
+drive.mount("/content/drive")
+!mkdir -p /content/drive/MyDrive/airfrans-ckpt && rm -rf checkpoints && ln -s /content/drive/MyDrive/airfrans-ckpt checkpoints
+
+# 4. smoke test, then the real runs from step 2 above
+!python scripts/train_gnn.py --limit 20 --epochs 2 --device cuda --graph-cache /content/graphs \
+    --surface-weight 1 --global-context 16
+```
+
+Check that `data/Dataset/manifest.json` exists after the download (`splits.simulation_names`
+reads it). The graph cache stays on the Colab disk, not Drive: it is too big for Drive and
+fast to rebuild.
+
+## Running on the Mac
+
+Same commands without `--device cuda`. The published run took ~8 h for 50 epochs on CPU;
+`--graph-cache data/graph_cache` saves the k-NN rebuild after epoch 1 (needs ~16 GB free).
+The global context adds ~2.4k parameters, so the per-epoch cost should barely change.

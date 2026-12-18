@@ -43,12 +43,35 @@ def weighted_mse(pred, target, weight):
     """
     return (((pred-target) ** 2) * weight).mean()
 
-def gnn_loss(out, batch, no_slip_weight=0.0):
-    mse = torch.nn.functional.mse_loss(out, batch.y)
+def gnn_loss(out, batch, no_slip_weight=0.0, surface_weight=0.0):
+    """
+    MSE over all points, plus optional extra terms on the surface points.
+
+    surface_weight: loss = MSE(all points) + surface_weight * MSE(surface points),
+    all four channels. Surface points are ~0.6% of the mesh, so in the plain
+    MSE they carry ~0.6% of the gradient even though lift and drag are
+    integrated over them alone; surface_weight=1 gives them as much weight as
+    the whole rest of the field (the split AirfRANS's own baselines train with).
+
+    no_slip_weight: an extra penalty on surface velocity only. Kept for
+    comparison with the earlier experiment. Note the model works in
+    normalised units, where the wall's physical zero velocity is
+    -mean/std, not 0 -- the target batch.y already holds that value.
+    """
+    loss = torch.nn.functional.mse_loss(out, batch.y)
+    if surface_weight or no_slip_weight:
+        s = batch.surface
+    if surface_weight:
+        loss = loss + surface_weight * torch.nn.functional.mse_loss(out[s], batch.y[s])
     if no_slip_weight:
-        no_slip = (out[batch.surface, 0:2] ** 2).mean()
-        return mse + no_slip_weight * no_slip
-    return mse
+        no_slip = ((out[s, 0:2] - batch.y[s, 0:2]) ** 2).mean()
+        loss = loss + no_slip_weight * no_slip
+    return loss
+
+
+def gnn_forward(model, batch):
+    """one place that knows which batch fields the model takes"""
+    return model(batch.x, batch.edge_index, surface=batch.surface, batch=batch.batch)
 
 
 def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
@@ -66,14 +89,15 @@ def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
         n += x.size(0)
     return total / n
 
-def train_one_epoch_gnn(model, loader, opt, device, grad_clip=0.0, no_slip_weight=0.0):
+def train_one_epoch_gnn(model, loader, opt, device, grad_clip=0.0, no_slip_weight=0.0,
+                        surface_weight=0.0):
     model.train()
     total, n = 0.0, 0
     for batch in loader:
         batch = batch.to(device)
         opt.zero_grad()
-        out = model(batch.x, batch.edge_index)
-        loss = gnn_loss(out, batch, no_slip_weight)
+        out = gnn_forward(model, batch)
+        loss = gnn_loss(out, batch, no_slip_weight, surface_weight)
         loss.backward()
         if grad_clip:
             clip_grad_norm_(model.parameters(), grad_clip)
@@ -96,13 +120,18 @@ def validate(model, loader, device, weight):
     return total / n
 
 @torch.no_grad()
-def validate_gnn(model, loader, device):
+def validate_gnn(model, loader, device, surface_weight=0.0):
+    """
+    Same objective as training, without the no-slip penalty: with a
+    surface weight, checkpoints are then picked on the surface too, not
+    only on the far field that dominates the plain MSE.
+    """
     model.eval()
     total, n = 0.0, 0
     for batch in loader:
         batch = batch.to(device)
-        out = model(batch.x, batch.edge_index)
-        loss = torch.nn.functional.mse_loss(out, batch.y)
+        out = gnn_forward(model, batch)
+        loss = gnn_loss(out, batch, surface_weight=surface_weight)
         total += loss.item() * batch.num_graphs
         n += batch.num_graphs
     return total/n
@@ -168,8 +197,9 @@ def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True):
 
     for epoch in range(train_cfg.epochs):
         t0 = time.perf_counter()
-        train_loss = train_one_epoch_gnn(model, train_loader, opt, device, train_cfg.grad_clip, train_cfg.no_slip_weight)
-        val_loss = validate_gnn(model, val_loader, device)
+        train_loss = train_one_epoch_gnn(model, train_loader, opt, device, train_cfg.grad_clip,
+                                         train_cfg.no_slip_weight, train_cfg.surface_weight)
+        val_loss = validate_gnn(model, val_loader, device, train_cfg.surface_weight)
         history["train"].append(train_loss)
         history["val"].append(val_loss)
 
