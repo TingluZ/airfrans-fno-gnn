@@ -14,6 +14,8 @@ Normalisation reuses the same normaliser.npz the FNO trained with: it was
 deliberately fit on points, so both models share one fair normalisation.
 """
 
+from pathlib import Path
+
 import numpy as np
 import torch
 from scipy.spatial import cKDTree
@@ -112,14 +114,39 @@ def build_graph(name, normaliser, k=8, graph="knn"):
     )
 
 class AirfRANSGraphDataset(torch.utils.data.Dataset):
-    def __init__(self, names, normaliser, k=8, graph="knn"):
+    """
+    cache_dir: optional folder for built graphs. Without it every sim is
+    re-read from the dataset and its k-NN graph rebuilt (~0.4 s alone) every
+    epoch; with it, that becomes one file read from epoch 2 on. ~20 MB per simulation (edges stored
+    as int32), so ~16 GB for the 720 training sims: fine on a Colab local
+    disk, too big for Google Drive. The cache is only valid for the
+    normaliser and graph settings it was built with, so its folder name
+    should encode them (train_gnn.py does).
+    """
+
+    def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None):
         self.names = names
         self.normaliser = normaliser
         self.k = k
         self.graph = graph
+        self.cache_dir = None if cache_dir is None else Path(cache_dir)
+        if self.cache_dir is not None:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def __len__(self):
         return len(self.names)
 
     def __getitem__(self, i):
-        return build_graph(self.names[i], self.normaliser, self.k, self.graph)
+        if self.cache_dir is None:
+            return build_graph(self.names[i], self.normaliser, self.k, self.graph)
+        path = self.cache_dir / f"{self.names[i]}.pt"
+        if path.exists():
+            d = torch.load(path, weights_only=True)
+            return Data(x=d["x"], edge_index=d["edge_index"].long(), y=d["y"],
+                        pos=d["pos"], surface=d["surface"])
+        data = build_graph(self.names[i], self.normaliser, self.k, self.graph)
+        tmp = path.with_suffix(".tmp")  # atomic: a killed run never leaves half a file
+        torch.save({"x": data.x, "edge_index": data.edge_index.int(), "y": data.y,
+                    "pos": data.pos, "surface": data.surface}, tmp)
+        tmp.replace(path)
+        return data

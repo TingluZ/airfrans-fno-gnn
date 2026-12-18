@@ -50,3 +50,23 @@ def test_mesh_graph_model_is_refused_without_edges(artifacts):
     with pytest.raises(ValueError, match="k-NN"):
         predict_case(model, TrainConfig(model="gnn", graph="mesh"), norm,
                      case["pos"], case["sdf"], case["normals"], 0.0, 50.0)
+
+
+def test_global_context_model_serves_from_arrays(tmp_path):
+    """predict_case finds the surface from the wall distance when not given"""
+    import torch
+
+    from afrans.models.gnn import build_gnn
+    from afrans.serving import save_model
+
+    root = make_fixture(tmp_path)
+    cfg = TrainConfig(model="gnn", global_context=4)
+    torch.manual_seed(0)
+    save_model(root / "model.pt", build_gnn(cfg), cfg)
+    model, cfg, norm = load_gnn(root / "model.pt", root / "normaliser.npz")
+    case = load_case(root / load_manifest(root)[0]["file"])
+    args = (model, cfg, norm, case["pos"], case["sdf"], case["normals"], np.radians(4), 50.0)
+    implicit = predict_case(*args)
+    explicit = predict_case(*args, surface=case["surface"])
+    np.testing.assert_allclose(implicit, explicit)
+    assert np.isfinite(implicit).all()

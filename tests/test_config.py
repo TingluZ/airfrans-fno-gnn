@@ -98,3 +98,12 @@ def test_gnn_graph_type_gets_its_own_checkpoint_name():
 
     assert knn.run_name() != mesh.run_name()
     assert "mesh" in mesh.run_name()
+
+
+def test_force_aware_options_get_their_own_checkpoint_name():
+    """A surface-weighted or global-context run must never overwrite the baseline."""
+    base = TrainConfig(model="gnn").run_name()
+    sw = TrainConfig(model="gnn", surface_weight=1.0).run_name()
+    gc = TrainConfig(model="gnn", global_context=16).run_name()
+    assert len({base, sw, gc}) == 3
+    assert "_sw1" in sw and "_gc16" in gc
