@@ -113,6 +113,25 @@ def build_graph(name, normaliser, k=8, graph="knn"):
         surface = torch.from_numpy(sim[:, SURFACE] >0.5)
     )
 
+def surface_feature_stats(names, normaliser, max_sims=50):
+    """
+    Mean and std of the normalised node features over surface points only,
+    from up to max_sims of the given simulations (evenly spaced). Used to
+    scale the GNN's surface-shape encoder; reads no edges, so it is fast.
+    """
+    import airfrans as af
+
+    step = max(1, len(names) // max_sims)
+    rows = []
+    for name in names[::step][:max_sims]:
+        s = af.Simulation(root=str(DATA_ROOT), name=name)
+        surf = s.surface.reshape(-1).astype(bool)
+        f = node_features(s.position, s.sdf, s.normals, s.angle_of_attack, s.inlet_velocity)
+        rows.append(normaliser.transform_feature(f[surf]))
+    rows = np.concatenate(rows)
+    return rows.mean(axis=0), rows.std(axis=0) + 1e-8
+
+
 class AirfRANSGraphDataset(torch.utils.data.Dataset):
     """
     cache_dir: optional folder for built graphs. Without it every sim is
