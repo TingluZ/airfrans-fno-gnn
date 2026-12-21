@@ -77,3 +77,33 @@ def test_no_slip_penalty_targets_physical_zero_not_normalised_zero():
     d.y[d.surface, 0:2] = torch.tensor([-1.43, -0.32])
     out = d.y.clone()
     assert gnn_loss(out, d, no_slip_weight=10.0).item() == 0.0
+
+
+def test_encoder_standardises_its_inputs_and_keeps_the_stats_in_the_checkpoint():
+    """On the surface the normalised normals are ~+-20 and y ~+-0.3; the
+    encoder must rescale them with the stats it is given, and those stats
+    must survive a state_dict round trip (inference only loads the dict)."""
+    model = GNN(8, 2, global_context=4)
+    mean, std = torch.tensor([0.1, 0.2, 0.0, 0.0]), torch.tensor([0.5, 0.1, 12.0, 12.0])
+    model.encoder.set_input_stats(mean, std)
+    fresh = GNN(8, 2, global_context=4)
+    fresh.load_state_dict(model.state_dict())
+    torch.testing.assert_close(fresh.encoder.in_mean, mean)
+    torch.testing.assert_close(fresh.encoder.in_std, std)
+
+    d = _sim(6)
+    d.x[d.surface, 5:7] *= 20.0  # normals at their real surface scale
+    seen = []
+    fresh.encoder.mlp[0].register_forward_hook(lambda m, i, o: seen.append(i[0]))
+    fresh.encoder(d.x, d.surface, torch.zeros(len(d.x), dtype=torch.long))
+    assert seen[0][:, 2:].abs().max() < 10  # the +-20 normals were divided by 12
+
+
+def test_context_is_layer_normed():
+    torch.manual_seed(0)
+    model = GNN(8, 2, global_context=4).eval()
+    d = _sim(7)
+    with torch.no_grad():
+        ctx = model.encoder(d.x * 30, d.surface, torch.zeros(len(d.x), dtype=torch.long))
+    torch.testing.assert_close(ctx.mean(-1), torch.zeros(1), atol=1e-5, rtol=0)
+    torch.testing.assert_close(ctx.std(-1, unbiased=False), torch.ones(1), atol=1e-3, rtol=0)

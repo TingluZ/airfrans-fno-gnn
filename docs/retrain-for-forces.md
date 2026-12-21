@@ -118,6 +118,30 @@ python scripts/export_serving.py --out serving_artifacts_v2 \
 aero-lab-agent then needs its NumPy model to learn the context encoder and to read
 `members/`; its `scripts/validate_gnn.py` is the final judge.
 
+## Results so far (21 December 2026)
+
+Step 0 (baseline, 200 test sims) and step 1 (ablation, 40 val sims) are done, on the Mac.
+Baseline on the test set: Cl MAE 0.225 (Spearman 0.944), Cd MAE 0.0664 against a mean CFD Cd of
+0.0127, 85/200 negative Cd, wall speed 0.118 U. The ablation runs use 100 sims and 15 epochs,
+seed 42, so they are undertrained next to the published model (50 epochs, all sims).
+
+| run | Cl MAE | Cl Spearman | Cd MAE | negative Cd | wall speed / U |
+|---|---|---|---|---|---|
+| published model (same 40 val sims) | 0.219 | 0.941 | 0.070 | 14/40 | 0.122 |
+| no flags | 0.261 | 0.945 | 0.148 | 30/40 | 0.282 |
+| `--surface-weight 1` | 0.257 | 0.960 | 0.129 | 3/40 | 0.058 |
+| `--global-context 16` | 0.450 | 0.765 | 0.104 | 30/40 | 0.175 |
+| both | 0.463 | 0.876 | 0.189 | 0/40 | 0.082 |
+
+- **Surface weight works on the wall:** wall speed 0.28 to 0.06, negative Cd 30 to 3, surface
+  velocity error from about 40% to 9%. It does not fix Cl, and Cd is now too high
+  (pressure +0.055 and viscous 0.083, against +0.007 and +0.007 in the CFD).
+- **Global context made lift worse** (Cl MAE 0.26 to 0.45, Spearman 0.945 to 0.765), the
+  opposite of the expectation above. One seed and 15 epochs, so not final.
+- **Decision:** the step 2 Colab runs are on hold until the context encoder has been checked
+  (input scaling, how the pooled vector is combined with node features) and a longer
+  surface-weight-only run shows whether Cl needs a different fix.
+
 ## Running on Colab
 
 A T4 runtime is enough: the model is tiny, so the GPU mostly waits on data loading. That is
@@ -125,8 +149,8 @@ what `--graph-cache` is for: epoch 1 builds and saves the graphs (~1 s each), la
 read them. Time the first two epochs before committing to 50 epochs x 3 seeds.
 
 ```python
-# 1. code (the branch until it is merged)
-!git clone -b claude/project-thread-2vqt4t https://github.com/TingluZ/airfrans-fno-gnn.git
+# 1. code
+!git clone https://github.com/TingluZ/airfrans-fno-gnn.git
 %cd airfrans-fno-gnn
 !pip -q install torch_geometric airfrans huggingface_hub
 !pip -q install --no-deps -e .

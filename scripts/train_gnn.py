@@ -13,13 +13,14 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch_geometric.loader import DataLoader
 
 from afrans.config import CACHE_DIR, TrainConfig
 from afrans.engine import fit_gnn, resolve_device
-from afrans.graph_dataset import AirfRANSGraphDataset
-from afrans.models.gnn import build_gnn
+from afrans.graph_dataset import AirfRANSGraphDataset, surface_feature_stats
+from afrans.models.gnn import SHAPE_COLS, build_gnn
 from afrans.normalise import Normaliser
 from afrans.splits import load_split, simulation_names
 
@@ -95,6 +96,10 @@ def main():
     val_loader = DataLoader(val_ds, batch_size = train_cfg.batch_size, shuffle=False, num_workers=train_cfg.num_workers)
 
     model = build_gnn(train_cfg)
+    if model.encoder is not None:
+        mean, std = surface_feature_stats(train_names, norm)
+        model.encoder.set_input_stats(mean[SHAPE_COLS], std[SHAPE_COLS])
+        print(f"surface encoder input std (x, y, nx, ny): {np.round(std[SHAPE_COLS], 3)}")
     n_params = sum(p.numel() for p in model.parameters())
     print(f"{train_cfg.run_name()} device={resolve_device(train_cfg)} {n_params / 1e6:.1f}M params")
 

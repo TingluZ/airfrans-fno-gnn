@@ -18,6 +18,18 @@ airfoil's surface points. Pooling makes it independent of point order and
 count; mean captures the overall shape, max the extremes (e.g. thickness).
 The pooled vector is appended to every node's input features, so all
 nodes of one simulation receive the same description of their airfoil.
+
+Two scalings keep the context usable (both found by diagnosing the first
+ablation, where the context made Cl worse):
+- Encoder inputs. The normaliser was fit over all mesh points, and normals
+  are 0 off the surface, so on the surface nx, ny arrive at about +-20
+  while y (camber, thickness) spans about 0.5. The first layer then saw
+  almost only the normals. The encoder standardises its inputs with
+  surface-point statistics (in_mean, in_std: buffers, so they are saved in
+  the checkpoint). Set them before training with set_input_stats.
+- The pooled vector. Unscaled, it was ~6x the node features' norm and
+  carried ~80% of the first SAGE layer's input. A LayerNorm brings it to
+  unit scale per dimension, like the normalised node features.
 """
 
 import torch
@@ -42,14 +54,24 @@ class SurfaceEncoder(torch.nn.Module):
             torch.nn.ReLU(),
             torch.nn.Linear(dim, dim),
         )
+        self.norm = torch.nn.LayerNorm(2 * dim)
+        # identity until set_input_stats is called
+        self.register_buffer("in_mean", torch.zeros(len(SHAPE_COLS)))
+        self.register_buffer("in_std", torch.ones(len(SHAPE_COLS)))
+
+    def set_input_stats(self, mean, std):
+        """mean, std of the (normalised) SHAPE_COLS over surface points"""
+        self.in_mean.copy_(torch.as_tensor(mean, dtype=self.in_mean.dtype))
+        self.in_std.copy_(torch.as_tensor(std, dtype=self.in_std.dtype))
 
     def forward(self, x, surface, batch):
         n_graphs = int(batch.max()) + 1
-        h = self.mlp(x[surface][:, SHAPE_COLS])
+        inp = (x[surface][:, SHAPE_COLS] - self.in_mean) / self.in_std
+        h = self.mlp(inp)
         b = batch[surface]
         mean = scatter(h, b, dim=0, dim_size=n_graphs, reduce="mean")
         mx = scatter(h, b, dim=0, dim_size=n_graphs, reduce="max")
-        return torch.cat([mean, mx], dim=-1)
+        return self.norm(torch.cat([mean, mx], dim=-1))
 
 
 class GNN(torch.nn.Module):
