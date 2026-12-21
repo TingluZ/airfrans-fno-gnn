@@ -191,7 +191,11 @@ problem: the normaliser is fit over all mesh points, and normals are zero off th
 so on the surface the normalised normals reach about ±20 while y spans about 0.5. The
 encoder saw almost only the normals, and its output dominated the first SAGE layer. The
 encoder now standardises its inputs with surface-point statistics and layer-normalises its
-output; the ablation is being re-run. Plan, numbers and commands:
+output. Rerun with both options, this gave the best drag and surface pressure so far
+(Cd MAE 0.080 against 0.129 with the surface weight alone; surface pressure error 47%,
+published model 64%; mean pressure drag close to CFD), but Cl did not improve (0.27), and
+the context alone still hurts it. Viscous drag is now the main Cd error (about 11x too high).
+Plan, numbers and commands:
 [docs/retrain-for-forces.md](docs/retrain-for-forces.md).
 
 ## Limitations

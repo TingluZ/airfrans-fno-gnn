@@ -142,6 +142,37 @@ seed 42, so they are undertrained next to the published model (50 epochs, all si
   (input scaling, how the pooled vector is combined with node features) and a longer
   surface-weight-only run shows whether Cl needs a different fix.
 
+### Encoder fix and rerun
+
+The encoder check found a scaling problem: the normaliser is fit over all mesh points and
+normals are 0 off the surface, so on the surface nx, ny arrive at about +-20 while y spans
+about 0.5. Weight x input scale in the first encoder layer was 0.03 for y and 3.0 for the
+normals, and the pooled context carried ~80% of the first SAGE layer's input while varying
+only ~5% between airfoils. The encoder now standardises its inputs with surface-point
+statistics and layer-normalises the pooled vector. Rerun with the same settings (`abl2`):
+
+| run | Cl MAE | Cl Spearman | Cd MAE | negative Cd | wall speed / U | surface pressure error |
+|---|---|---|---|---|---|---|
+| `--surface-weight 1` (unchanged) | 0.257 | 0.960 | 0.129 | 3/40 | 0.058 | 68% |
+| `--global-context 16`, before fix | 0.450 | 0.765 | 0.104 | 30/40 | 0.175 | 85% |
+| `--global-context 16`, after fix | 0.458 | 0.626 | 0.077 | 31/40 | 0.186 | 89% |
+| both, before fix | 0.463 | 0.876 | 0.189 | 0/40 | 0.082 | 62% |
+| both, after fix | 0.272 | 0.893 | **0.080** | 4/40 | 0.068 | **47%** |
+
+- **Context alone still hurts Cl** (0.458, Spearman 0.626). Its train loss improved
+  (0.355 to 0.313, against 0.282 without flags), so it optimises better, but it does not
+  give better lift.
+- **Both flags, after the fix, is the best run for drag and surface pressure:** Cd MAE 0.080
+  (surface weight alone: 0.129), surface pressure error 47% (published model: 64%), and the
+  mean pressure drag is now about right (+0.0050 against +0.0068 in CFD; surface weight
+  alone: +0.055).
+- **Cl did not improve:** 0.272, against 0.257 with surface weight alone and 0.219 for the
+  published model. Lower surface pressure error did not turn into better lift at this budget.
+- **Viscous drag is now the dominant Cd error:** 0.077 against 0.007 in CFD (11x), with the
+  wall speed still 0.07 U instead of 0.
+- Still one seed and 15 epochs on 100 sims: differences of a few hundredths in Cl MAE are
+  within what a second seed could change.
+
 ## Running on Colab
 
 A T4 runtime is enough: the model is tiny, so the GPU mostly waits on data loading. That is
