@@ -1,5 +1,7 @@
 # AirfRANS surrogate: FNO vs GNN
 
+> **Work in progress.** The FNO vs GNN comparison below is complete; retraining the GNN for lift and drag is ongoing (see [Lift and drag](#lift-and-drag-work-in-progress)).
+
 Comparing a Fourier Neural Operator against a graph neural network (GraphSAGE)
 as surrogate models for steady-state RANS airfoil aerodynamics.
 
@@ -162,6 +164,36 @@ directly, so that explanation is not needed.
 
 The penalty was not used in the final GNN.
 
+### Lift and drag (work in progress)
+
+Good field errors did not give usable forces. Integrating the GNN's predicted fields
+over the surface, on the 200 test simulations:
+
+| | GNN | CFD |
+|---|---:|---:|
+| Cl MAE (Spearman with CFD) | 0.225 (0.944) | |
+| mean Cd | 0.066 MAE | 0.0127 |
+| simulations with negative Cd | 85 / 200 | 0 |
+| wall speed / U | 0.118 | 0 |
+
+Two causes. Surface points are about 0.6% of the mesh, so the points lift and drag are
+integrated over carry almost no weight in the loss. And after 4 k-NN hops a surface node
+sees only about 1e-4 chord around itself, so it cannot know the airfoil's camber or
+thickness, while surface pressure depends on the whole shape.
+
+Two options were added to `train_gnn.py`: `--surface-weight` (an extra MSE term on the
+surface points) and `--global-context` (a PointNet-style encoder that pools the surface
+shape into one vector appended to every node). A first ablation (100 simulations,
+15 epochs, 40 validation simulations) found that the surface weight fixes the wall
+(wall speed 0.28 to 0.06 U, negative Cd 30 to 3 of 40) but not Cl, and that the global
+context made Cl worse (MAE 0.26 to 0.45). Diagnosing the encoder showed a scaling
+problem: the normaliser is fit over all mesh points, and normals are zero off the surface,
+so on the surface the normalised normals reach about ±20 while y spans about 0.5. The
+encoder saw almost only the normals, and its output dominated the first SAGE layer. The
+encoder now standardises its inputs with surface-point statistics and layer-normalises its
+output; the ablation is being re-run. Plan, numbers and commands:
+[docs/retrain-for-forces.md](docs/retrain-for-forces.md).
+
 ## Limitations
 
 - **Single train/val/test split, no cross-validation.** All reported numbers are point
@@ -178,6 +210,9 @@ The penalty was not used in the final GNN.
 - **The no-slip penalty experiment above used the wrong target** (normalised zero, i.e. the
   mean velocity). The corrected penalty has not been re-run, and it was never tried on the FNO.
 - **No uncertainty quantification.** Both models produce point predictions only.
+- **The published GNN's lift and drag are not usable** (Cl MAE 0.225, negative Cd in
+  85 of 200 test cases; see [Lift and drag](#lift-and-drag-work-in-progress)), even though
+  its field errors are the best of the models here.
 
 ## Future work
 
@@ -197,7 +232,8 @@ The penalty was not used in the final GNN.
 - Investigate the angle-of-attack correlation further — e.g. reweighted sampling of
   high-AoA simulations during training, since that's the identified driver of the
   pressure-prediction difficulty shared by both models.
-- Uncertainty quantification via ensembling.
+- Uncertainty quantification via ensembling: `evaluate_gnn.py` already evaluates a seed
+  ensemble and checks whether the spread in Cl tracks the error.
 - Evaluate on airfoil shapes genuinely outside the training distribution, not just a
   held-out split of the same shape family.
 
