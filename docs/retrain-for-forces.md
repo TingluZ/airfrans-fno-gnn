@@ -173,6 +173,36 @@ statistics and layer-normalises the pooled vector. Rerun with the same settings 
 - Still one seed and 15 epochs on 100 sims: differences of a few hundredths in Cl MAE are
   within what a second seed could change.
 
+### Longer runs: 300 sims, 50 epochs (22 December 2026)
+
+Surface weight alone against both flags (fixed encoder), 300 train sims, 50 epochs, seed 42,
+trained in parallel on the Mac (~7 h), evaluated on the same 40 val sims as above.
+
+| run | Cl MAE | Cl Spearman | Cd MAE | negative Cd | wall speed / U | surface pressure error | pressure error, all points |
+|---|---|---|---|---|---|---|---|
+| published model (all sims, 50 epochs) | 0.219 | 0.941 | 0.070 | 14/40 | 0.122 | 64% | 60% |
+| `--surface-weight 1` | 0.147 | 0.966 | 0.058 | 21/40 | 0.051 | 63% | 87% |
+| both | **0.097** | **0.982** | **0.023** | 12/40 | 0.035 | **18%** | 58% |
+
+Mean Cd split, predicted against CFD: pressure +0.0010 vs +0.0068 and viscous +0.0079 vs
++0.0069 with both flags; pressure -0.0304 and viscous +0.0065 with surface weight alone.
+
+- **The global context works once trained long enough.** At 15 epochs on 100 sims it made Cl
+  worse; at 50 epochs on 300 sims it gives the best result on every force metric: Cl MAE
+  halved against surface weight alone and more than halved against the published model,
+  surface pressure error from 63% to 18%. The short ablation was misleading for the component
+  that needs the most training. Its val loss was still falling at epoch 49 (0.407), while the
+  surface-weight-only run had levelled off around epoch 45.
+- **Viscous drag is now right** in both runs (0.0079 and 0.0065 against 0.0069): the surface
+  weight brings the wall speed down enough.
+- **Pressure drag is still the weak point:** with both flags its mean is +0.0010 against
+  +0.0068, and 12 of 40 cases still have negative Cd. A small difference of large pressure
+  forces, so it needs the surface pressure more accurate still.
+- Caveats: one seed; the 40 evaluation sims include the 33 used to pick the checkpoint
+  (as in the ablation); the published model saw all sims.
+- **Decision:** go ahead with step 2 (both flags, all sims, 3 seeds, on Colab), and train
+  longer than 50 epochs or check that the val loss has flattened.
+
 ## Running on Colab
 
 A T4 runtime is enough: the model is tiny, so the GPU mostly waits on data loading. That is
