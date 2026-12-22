@@ -89,7 +89,7 @@ python scripts/evaluate_gnn.py --checkpoint checkpoints/<run>_abl.pt --limit 40 
 What to look at: Cl MAE and negative-Cd count first, field errors second. Expect the
 global context to move Cl and the surface weight to move wall speed and viscous Cd.
 
-**2. Full training of the winner, 3 seeds** (Colab recommended):
+**2. Full training of the winner, 3 seeds** (Colab recommended; ready-made notebook: [colab_train_forces.ipynb](../colab_train_forces.ipynb)):
 
 ```bash
 for seed in 42 43 44; do
