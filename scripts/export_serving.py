@@ -78,6 +78,9 @@ def main():
                    help="one checkpoint, or several for a seed ensemble (first = model.pt)")
     p.add_argument("--upload", metavar="REPO_ID", help="Hugging Face model repo, e.g. tingluzhang/airfrans-gnn")
     p.add_argument("--revision", help="branch of the Hub repo to upload to (default: main)")
+    p.add_argument("--card-note", metavar="FILE",
+                   help="Markdown file added to the model card as a 'Performance' section, "
+                        "e.g. the test-set numbers and caveats of this export")
     args = p.parse_args()
 
     out = Path(args.out)
@@ -130,6 +133,11 @@ def main():
         members=(f"a {len(members)}-seed ensemble under `members/` (listed in `members.json`), "
                  if members else ""),
         **ATTRIBUTION))
+    if args.card_note:
+        card = (out / "README.md").read_text()
+        note = Path(args.card_note).read_text().strip()
+        head, sep, rest = card.partition("\n## Data notice")
+        (out / "README.md").write_text(f"{head.rstrip()}\n\n## Performance\n\n{note}\n\n{sep.lstrip()}{rest}")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     print(f"\nwrote {len(cases)} cases, {size / 1e6:.0f} MB, to {out}")
 
