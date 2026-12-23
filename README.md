@@ -201,9 +201,25 @@ simulations:
 | surface weight only | 0.147 | 0.058 | 21 / 40 | 63% |
 | surface weight + global context | 0.097 | 0.023 | 12 / 40 | 18% |
 
-Viscous drag now matches CFD; pressure drag is still too low (12 cases negative). One seed so
-far; the full 3-seed training on all simulations is next. The short ablation was misleading:
-the component that most needed training looked harmful after 15 epochs.
+The short ablation was misleading: the component that most needed training looked harmful
+after 15 epochs.
+
+**Full training, test set.** Both options, all training simulations, 50 epochs, 3 seeds
+(Colab T4), on the 200 test simulations:
+
+| | Cl MAE | Cl Spearman | Cd MAE | negative Cd | pressure error (all / surface) |
+|---|---:|---:|---:|---:|---:|
+| published GNN | 0.225 | 0.944 | 0.066 | 85 / 200 | 57% / 54% |
+| new GNN, single seeds | 0.096–0.127 | 0.956–0.980 | 0.018–0.036 | 57–133 / 200 | 44–46% / 14–16% |
+| new GNN, 3-seed ensemble | 0.086 | 0.980 | 0.018 | 82 / 200 | 34% / 11% |
+
+Lift is now usable: the ensemble's Cl error is less than 40% of the published model's, and the
+seed spread flags bad answers (Spearman 0.41 between spread and error; 14 of the 18 cases with
+a Cl error above 0.2 are in the 20% with the largest spread, and dropping that 20% brings the
+Cl MAE to 0.063). Drag is not: the Cd ranking is still wrong (Spearman -0.21), and the viscous
+drag changes sign from seed to seed (negative in 121, 19 and 84 of 200 cases), because the
+wall speed is now small (0.02–0.04 U) but its direction is not reliable. Pressure drag is still
+too low on average.
 Plan, numbers and commands:
 [docs/retrain-for-forces.md](docs/retrain-for-forces.md).
 
@@ -223,9 +239,10 @@ Plan, numbers and commands:
 - **The no-slip penalty experiment above used the wrong target** (normalised zero, i.e. the
   mean velocity). The corrected penalty has not been re-run, and it was never tried on the FNO.
 - **No uncertainty quantification.** Both models produce point predictions only.
-- **The published GNN's lift and drag are not usable** (Cl MAE 0.225, negative Cd in
-  85 of 200 test cases; see [Lift and drag](#lift-and-drag-work-in-progress)), even though
-  its field errors are the best of the models here.
+- **Drag is not usable yet.** The retrained GNN predicts lift well (ensemble Cl MAE 0.086 on
+  the test set), but its Cd ranking is wrong and 82 of 200 test cases have negative Cd; see
+  [Lift and drag](#lift-and-drag-work-in-progress). The published GNN's lift was not usable
+  either (Cl MAE 0.225).
 
 ## Future work
 

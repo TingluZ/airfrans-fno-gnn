@@ -32,13 +32,13 @@ from afrans.normalise import Normaliser
 from afrans.splits import load_split, simulation_names
 
 
-def load(path):
+def load(path, device):
     ck = torch.load(path, map_location="cpu", weights_only=False)
     cfg = TrainConfig(**ck["train_cfg"])
     model = build_gnn(cfg)
     model.load_state_dict(ck["model"])
     print(f"{path} (epoch {ck.get('epoch', '?')}, val_loss {ck.get('val_loss', float('nan')):.5f})")
-    return model.to(resolve_device(cfg)).eval(), cfg
+    return model.to(device).eval(), cfg
 
 
 def main():
@@ -50,16 +50,19 @@ def main():
     p.add_argument("--limit", type=int, help="check only the first N sims, e.g. 20")
     p.add_argument("--no-forces", action="store_true", help="skip Cl/Cd (saves ~1 s per sim)")
     p.add_argument("--out", help="results json (default results_gnn[_mesh][_test].json)")
+    p.add_argument("--device", default="cpu",
+                   help="cpu (default), cuda, mps or auto. Not taken from the checkpoint: "
+                        "a model trained on Colab records cuda, which a Mac doesn't have")
     args = p.parse_args()
     if args.checkpoint is None:
         args.checkpoint = [str(CKPT_DIR / (TrainConfig(model="gnn", graph=args.graph).run_name() + ".pt"))]
 
-    members = [load(c) for c in args.checkpoint]
+    device = resolve_device(TrainConfig(model="gnn", device=args.device))
+    members = [load(c, device) for c in args.checkpoint]
     cfg = members[0][1]
     for _, c in members[1:]:
         if (c.graph, c.k_neighbors) != (cfg.graph, cfg.k_neighbors):
             raise SystemExit("ensemble members must share one graph type and k")
-    device = resolve_device(cfg)
 
     norm = Normaliser()
     norm.load(CACHE_DIR / "normaliser.npz")

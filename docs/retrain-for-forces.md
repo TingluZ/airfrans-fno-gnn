@@ -203,6 +203,45 @@ Mean Cd split, predicted against CFD: pressure +0.0010 vs +0.0068 and viscous +0
 - **Decision:** go ahead with step 2 (both flags, all sims, 3 seeds, on Colab), and train
   longer than 50 epochs or check that the val loss has flattened.
 
+### Full training, test set (23 December 2026)
+
+Both flags, all training sims, 50 epochs, seeds 42, 43, 44 on a Colab T4 (~1.5–2 h per seed),
+best epochs 44–45. Evaluated on the 200 test sims on the Mac (`--device cpu`: the checkpoints
+record `cuda`).
+
+| | Cl MAE | Cl Spearman | Cd MAE | Cd Spearman | negative Cd | wall speed / U | pressure error, all / surface |
+|---|---|---|---|---|---|---|---|
+| published model | 0.225 | 0.944 | 0.066 | -0.65 | 85 | 0.118 | 57% / 54% |
+| seed 42 | 0.104 | 0.974 | 0.036 | -0.24 | 133 | 0.039 | 46% / 15% |
+| seed 43 | 0.127 | 0.956 | 0.018 | -0.04 | 57 | 0.025 | 44% / 16% |
+| seed 44 | 0.096 | 0.980 | 0.019 | -0.25 | 67 | 0.033 | 45% / 14% |
+| ensemble (mean of fields) | **0.086** | **0.980** | **0.018** | -0.21 | 82 | 0.020 | **34% / 11%** |
+
+Mean Cd split, predicted against CFD (pressure / viscous, CFD +0.0056 / +0.0070): seed 42
+-0.0063 / -0.0088, seed 43 -0.0044 / +0.0157, seed 44 +0.0020 / +0.0029, ensemble
+-0.0029 / +0.0033.
+
+- **Lift: fixed.** The ensemble's Cl MAE is 0.086 against 0.225 for the published model,
+  and every field improved too (pressure over all points 57% to 34%). The Cl error does not
+  depend on the angle of attack (Spearman -0.07), unlike the field errors before.
+- **The seed spread is a usable trust signal.** Spearman 0.41 between the Cl spread (max - min
+  over members) and the ensemble's Cl error. 14 of the 18 cases with a Cl error above 0.2 are
+  in the 20% with the largest spread. Keeping the 80% / 70% with the lowest spread gives a Cl
+  MAE of 0.063 / 0.055, and a worst error of 0.56 / 0.26 (all cases: 0.67).
+- **Drag: not fixed.** The Cd ranking is still wrong (Spearman -0.21 for the ensemble), and
+  82 of 200 cases have negative Cd: 77 of these have negative pressure drag, 43 negative
+  viscous drag.
+- **Viscous drag is unstable across seeds:** negative in 121, 19 and 84 of 200 cases for
+  seeds 42, 43, 44. The wall speed is small (0.02–0.04 U) but its direction is not reliable,
+  and the wall shear follows the direction. The 300-sim run's "viscous drag is right" was the
+  mean of values with both signs.
+- **Pressure drag is still too low on average** (ensemble -0.0029 against +0.0056).
+
+**Next:** export the ensemble to the Hub's `forces-v2` branch (step 4) for lift, with the
+spread as the trust gate. For drag, the open question is the wall: a no-slip term with the
+corrected target, or predicting the wall shear directly instead of differentiating a
+near-zero velocity.
+
 ## Running on Colab
 
 A T4 runtime is enough: the model is tiny, so the GPU mostly waits on data loading. That is
