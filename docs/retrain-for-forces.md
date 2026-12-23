@@ -193,8 +193,9 @@ Mean Cd split, predicted against CFD: pressure +0.0010 vs +0.0068 and viscous +0
   surface pressure error from 63% to 18%. The short ablation was misleading for the component
   that needs the most training. Its val loss was still falling at epoch 49 (0.407), while the
   surface-weight-only run had levelled off around epoch 45.
-- **Viscous drag is now right** in both runs (0.0079 and 0.0065 against 0.0069): the surface
-  weight brings the wall speed down enough.
+- **Viscous drag is now right on average** in both runs (0.0079 and 0.0065 against 0.0069).
+  *Corrected by the test-set results below: these means hide cases of both signs, and the
+  viscous drag is negative in 19 to 121 of 200 test cases depending on the seed.*
 - **Pressure drag is still the weak point:** with both flags its mean is +0.0010 against
   +0.0068, and 12 of 40 cases still have negative Cd. A small difference of large pressure
   forces, so it needs the surface pressure more accurate still.
