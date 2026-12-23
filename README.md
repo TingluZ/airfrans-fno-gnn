@@ -78,6 +78,20 @@ distribution is heavy-tailed (a handful of high-angle-of-attack
 simulations dominate the mean — see `comparison.ipynb`), not uniformly
 poor across the test set.
 
+These are the originally published models. The GNN later retrained for lift and drag
+(surface loss weight and a global shape context, 3 seeds; see
+[Lift and drag](#lift-and-drag-work-in-progress)) is better on every channel. Its 3-seed
+ensemble, on the same test set:
+
+| Target | all points | surface |
+|----------|----------:|--------:|
+| vx       | 18.6%     | 3.6%    |
+| vy       | 28.9%     | 3.1%    |
+| pressure | 34.3%     | 11.4%   |
+| nu_t     | 40.3%     | 2.1%    |
+
+The live API still serves the published GNN.
+
 ## Discussion
 
 FNO requires interpolating features from points to a regular grid, then interpolating
@@ -225,8 +239,9 @@ Plan, numbers and commands:
 
 ## Limitations
 
-- **Single train/val/test split, no cross-validation.** All reported numbers are point
-  estimates with no error bars or confidence intervals.
+- **Single train/val/test split, no cross-validation.** Most reported numbers are single-seed
+  point estimates with no error bars. Only the retrained GNN has 3 seeds, and its spread is
+  not small: Cl MAE 0.096 to 0.127, negative Cd in 57 to 133 of 200 test cases.
 - **The headline GNN uses a k-NN graph (k=8), not the true mesh connectivity.** The
   mesh-graph variant (`--graph mesh`) was trained and gave similar overall accuracy (see the
   graph ablation), but with a single seed and no depth sweep, so the effect of the graph
@@ -238,7 +253,9 @@ Plan, numbers and commands:
   learning rate) were swept systematically.
 - **The no-slip penalty experiment above used the wrong target** (normalised zero, i.e. the
   mean velocity). The corrected penalty has not been re-run, and it was never tried on the FNO.
-- **No uncertainty quantification.** Both models produce point predictions only.
+- **Little uncertainty quantification.** The FNO and the published GNN produce point
+  predictions only. The retrained GNN's seed spread in Cl flags its bad lift predictions
+  (Spearman 0.41 with the error), but it has not been calibrated or checked for the fields.
 - **Drag is not usable yet.** The retrained GNN predicts lift well (ensemble Cl MAE 0.086 on
   the test set), but its Cd ranking is wrong and 82 of 200 test cases have negative Cd; see
   [Lift and drag](#lift-and-drag-work-in-progress). The published GNN's lift was not usable
@@ -262,8 +279,10 @@ Plan, numbers and commands:
 - Investigate the angle-of-attack correlation further — e.g. reweighted sampling of
   high-AoA simulations during training, since that's the identified driver of the
   pressure-prediction difficulty shared by both models.
-- Uncertainty quantification via ensembling: `evaluate_gnn.py` already evaluates a seed
-  ensemble and checks whether the spread in Cl tracks the error.
+- Uncertainty quantification beyond the Cl spread: calibrate the seed spread, extend it to
+  the fields and Cd, and serve it with each prediction as a trust signal.
+- Fix drag at the wall: re-run the no-slip term with the corrected target, or predict the
+  wall shear directly instead of differentiating a near-zero velocity.
 - Evaluate on airfoil shapes genuinely outside the training distribution, not just a
   held-out split of the same shape family.
 
