@@ -243,6 +243,17 @@ spread as the trust gate. For drag, the open question is the wall: a no-slip ter
 corrected target, or predicting the wall shear directly instead of differentiating a
 near-zero velocity.
 
+### Published (23 December 2026)
+
+Step 4 is done. Seeds 44 (`model.pt`, the best single seed), 42 and 43 (`members/`) are on the
+Hub's `forces-v2` branch, with the model card note in `docs/model_cards/forces-v2.md`; `main`
+and the live API are unchanged. aero-lab-agent now runs this model: it re-implemented the shape
+encoder in NumPy (matching PyTorch to 1e-5) and found one morph issue that only this model is
+sensitive to. Its trailing-edge normal was one-sided where AirfRANS uses the bisector of the two
+neighbours, and since the encoder max-pools over the surface, that one point doubled the Cl error
+on morphed meshes. With that fixed, its validation on 20 test cases gives a mean |Cl error| of
+0.094 (was 0.246; thin-airfoil theory 0.063).
+
 ## Running on Colab
 
 A T4 runtime is enough: the model is tiny, so the GPU mostly waits on data loading. That is
