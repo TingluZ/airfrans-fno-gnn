@@ -3,7 +3,7 @@ Evaluate one GNN checkpoint, or a seed ensemble, on val or test simulations
 
     python scripts/evaluate_gnn.py                                  # default k-NN checkpoint, val
     python scripts/evaluate_gnn.py --split test --checkpoint checkpoints/A.pt
-    python scripts/evaluate_gnn.py --split test --checkpoint A.pt B.pt C.pt --out results_ens.json
+    python scripts/evaluate_gnn.py --split test --checkpoint A.pt B.pt C.pt --out forces/results_ens.json
 
 Reports, per target channel, the relative L2 over all points and the surface
 RMSE / training std (as before), and now also lift and drag: Cl and Cd
@@ -22,7 +22,7 @@ import airfrans as af
 import numpy as np
 import torch
 
-from afrans.config import CACHE_DIR, CKPT_DIR, DATA_ROOT, REPO_ROOT, TARGET_NAMES, TrainConfig
+from afrans.config import CACHE_DIR, CKPT_DIR, DATA_ROOT, RESULTS_DIR, TARGET_NAMES, TrainConfig
 from afrans.engine import resolve_device
 from afrans.forces import force_coefficients, force_summary, spread_vs_error, wall_slip
 from afrans.graph_dataset import build_graph
@@ -49,7 +49,8 @@ def main():
     p.add_argument("--split", choices=["val", "test"], default="val")
     p.add_argument("--limit", type=int, help="check only the first N sims, e.g. 20")
     p.add_argument("--no-forces", action="store_true", help="skip Cl/Cd (saves ~1 s per sim)")
-    p.add_argument("--out", help="results json (default results_gnn[_mesh][_test].json)")
+    p.add_argument("--out", help="results json; a relative path is under data/results/, "
+                   "e.g. forces/x.json (default original/results_gnn[_mesh][_test].json)")
     p.add_argument("--device", default="cpu",
                    help="cpu (default), cuda, mps or auto. Not taken from the checkpoint: "
                         "a model trained on Colab records cuda, which a Mac doesn't have")
@@ -139,10 +140,11 @@ def main():
                   "(> 0 means spread flags bad cases)")
 
     if args.out:
-        out_path = REPO_ROOT / args.out
+        out_path = RESULTS_DIR / args.out   # an absolute --out stays absolute
     else:
         suffix = ("" if cfg.graph == "knn" else f"_{cfg.graph}") + ("" if args.split == "val" else "_test")
-        out_path = REPO_ROOT / f"results_gnn{suffix}.json"
+        out_path = RESULTS_DIR / "original" / f"results_gnn{suffix}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(results, indent=2))
     print(f"\nwrote {out_path}")
 

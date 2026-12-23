@@ -9,7 +9,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_ROOT = REPO_ROOT / "data" / "Dataset"
 CACHE_DIR = REPO_ROOT / "data" / "cache"
-CKPT_DIR = REPO_ROOT / "checkpoints"
+CKPT_DIR = REPO_ROOT / "data" / "checkpoints"      # weights + training histories (gitignored)
+RESULTS_DIR = REPO_ROOT / "data" / "results"       # evaluation JSONs (tracked): original/, forces/
 SPLIT_FILE = REPO_ROOT / "data" / "split.json"
 
 # ── AirfRANS column layout (fixed by the dataset format, not a choice) ────────

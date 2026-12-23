@@ -24,4 +24,5 @@ id_ed25519
 *.p12
 .env
 .env.*
-!.env.exampleserving_artifacts/
+!.env.example
+serving_artifacts/

@@ -3,8 +3,8 @@ Package the trained k-NN GNN and a spread of test airfoils for the API
 
 Run where the checkpoint, normaliser and AirfRANS dataset live (your Mac):
 
-    python scripts/export_serving.py --out serving_artifacts
-    python scripts/export_serving.py --out serving_artifacts --upload tingluzhang/airfrans-gnn
+    python scripts/export_serving.py --out data/serving_artifacts
+    python scripts/export_serving.py --out data/serving_artifacts --upload tingluzhang/airfrans-gnn
 
 --upload pushes the folder to a Hugging Face model repo with your local
 login (`hf auth login`), creating the repo if needed. --revision puts it on a

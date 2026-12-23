@@ -71,7 +71,7 @@ Every step after 0 is a choice point: look at the numbers before going on.
 **0. The "before" numbers** (Mac):
 
 ```bash
-python scripts/evaluate_gnn.py --split test --out results_gnn_test_baseline.json
+python scripts/evaluate_gnn.py --split test --out forces/results_gnn_test_baseline.json
 ```
 
 **1. Ablation on a subset** (4 runs, 100 training sims, 15 epochs, same as the earlier no-slip
@@ -81,8 +81,8 @@ test). Each run is about 1/7 of a full run's sims for 30% of its epochs.
 for flags in "" "--surface-weight 1" "--global-context 16" "--surface-weight 1 --global-context 16"; do
   python scripts/train_gnn.py --limit 100 --epochs 15 --tag abl $flags
 done
-# then, for each checkpoint in checkpoints/*_abl.pt:
-python scripts/evaluate_gnn.py --checkpoint checkpoints/<run>_abl.pt --limit 40 --out results_<run>.json
+# then, for each checkpoint in data/checkpoints/*_abl.pt:
+python scripts/evaluate_gnn.py --checkpoint data/checkpoints/<run>_abl.pt --limit 40 --out forces/results_<run>.json
 ```
 
 `--limit 100` also limits validation to 11 sims; `--limit 40` on evaluate checks 40 val sims.
@@ -101,17 +101,17 @@ done
 **3. Test set, single model and ensemble:**
 
 ```bash
-python scripts/evaluate_gnn.py --split test --checkpoint checkpoints/<run>_s42.pt
-python scripts/evaluate_gnn.py --split test --checkpoint checkpoints/<run>_s4{2,3,4}.pt \
-    --out results_gnn_test_ensemble.json
+python scripts/evaluate_gnn.py --split test --checkpoint data/checkpoints/<run>_s42.pt
+python scripts/evaluate_gnn.py --split test --checkpoint data/checkpoints/<run>_s4{2,3,4}.pt \
+    --out forces/results_gnn_test_ensemble.json
 ```
 
 **4. Export to a branch of the Hub repo** (so aero-lab-agent, which reads `main` and can't
 run the global context yet, keeps working):
 
 ```bash
-python scripts/export_serving.py --out serving_artifacts_v2 \
-    --checkpoint checkpoints/<run>_s42.pt checkpoints/<run>_s43.pt checkpoints/<run>_s44.pt \
+python scripts/export_serving.py --out data/serving_artifacts_forces_v2 \
+    --checkpoint data/checkpoints/<run>_s42.pt data/checkpoints/<run>_s43.pt data/checkpoints/<run>_s44.pt \
     --upload tingluzhang/airfrans-gnn --revision forces-v2
 ```
 
@@ -267,7 +267,7 @@ shutil.copy(hf_hub_download("tingluzhang/airfrans-gnn", "normaliser.npz"), "data
 # 3. keep checkpoints on Drive, so a disconnect doesn't lose them
 from google.colab import drive
 drive.mount("/content/drive")
-!mkdir -p /content/drive/MyDrive/airfrans-ckpt && rm -rf checkpoints && ln -s /content/drive/MyDrive/airfrans-ckpt checkpoints
+!mkdir -p /content/drive/MyDrive/airfrans-ckpt && rm -rf data/checkpoints && ln -s /content/drive/MyDrive/airfrans-ckpt data/checkpoints
 
 # 4. smoke test, then the real runs from step 2 above
 !python scripts/train_gnn.py --limit 20 --epochs 2 --device cuda --graph-cache /content/graphs \

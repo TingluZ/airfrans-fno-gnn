@@ -17,7 +17,7 @@ import torch
 from scipy.spatial import Delaunay
 
 from afrans.config import (CACHE_DIR, CKPT_DIR, DATA_ROOT, FEATURES, POS,
-                           REPO_ROOT, SURFACE, TARGET_NAMES, TARGETS, 
+                           RESULTS_DIR, SURFACE, TARGET_NAMES, TARGETS, 
                            GridConfig, TrainConfig)
 from afrans.engine import resolve_device
 from afrans.interpolate import grid_to_point, point_to_grid
@@ -128,7 +128,8 @@ def main():
               f"{s['mean']:6.1%} ± {s['std']:5.1%}")
 
     tag = "" if args.split == "val" else f"_{args.split}"
-    out_path = REPO_ROOT / f"results{tag}.json"
+    out_path = RESULTS_DIR / "original" / f"results{tag}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(results, indent=2))
     print(f"\nwrote {out_path}")
 
