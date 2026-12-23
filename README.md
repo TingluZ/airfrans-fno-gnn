@@ -1,6 +1,7 @@
 # AirfRANS surrogate: FNO vs GNN
 
-> **Work in progress.** The FNO vs GNN comparison below is complete; retraining the GNN for lift and drag is ongoing (see [Lift and drag](#lift-and-drag-work-in-progress)).
+> **Work in progress.** Part 1, the FNO vs GNN comparison, is complete. Part 2, retraining the
+> GNN for lift and drag, has fixed lift; drag is still open.
 
 Comparing a Fourier Neural Operator against a graph neural network (GraphSAGE)
 as surrogate models for steady-state RANS airfoil aerodynamics.
@@ -9,12 +10,35 @@ as surrogate models for steady-state RANS airfoil aerodynamics.
 Compare CFD, FNO and GNN predictions on any of the 200 test airfoils, zoom into the
 boundary layer, and see per-case errors, on [my portfolio site](https://tingluz.github.io/tinglu-portfolio/).
 
-## Problem statement
+## Progress so far
+
+- **Done:** the FNO vs GNN comparison (the GNN wins every channel); the GNN retrained for lift
+  and drag (surface loss and a global shape context, 3 seeds); a live what-if API on Cloud Run;
+  the retrained model published on the Hugging Face Hub, where the
+  [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) CFD agent uses it.
+- **Improved:** on the 200 test airfoils, the error in the lift coefficient fell from
+  Cl MAE 0.225 to 0.086 (3-seed ensemble), the surface pressure error from 54% to 11%, and every
+  predicted field got better. The spread between seeds flags the bad lift predictions.
+- **Still to improve:** drag. The Cd ranking is wrong and the viscous drag changes sign between
+  seeds (82 of 200 test cases have negative Cd). Also: calibrating the uncertainty, and moving
+  the live API to the retrained model once drag is fixed.
+
+Contents: [Part 1 · FNO vs GNN](#part-1--original-work-fno-vs-gnn) ·
+[Part 2 · Lift and drag](#part-2--retraining-the-gnn-for-lift-and-drag) ·
+[Part 3 · Deployment and tooling](#part-3--deployment-and-tooling) ·
+[Part 4 · Limitations and future work](#part-4--limitations-and-future-work) ·
+[Quick start](#quick-start) · [Repository structure](#repository-structure)
+
+---
+
+## Part 1 · Original work: FNO vs GNN
+
+### Problem statement
 
 The traditional way of quantifiying flow field is computational simulation. During my Master's, I used Ansys Fluent to simulate building environment, airplane cabin, human respiration, etc. Sometimes the model could have millions of meshes, and the whole simulation might take several days. If I wanted to change any parameter or boundary condition, I needed to go through the time-consuming process again. The computational simulation is important as it is based on real Physics, however, when we have enough data from the simulations, we could leverage the strength of data driven models. Once those models are trained, it takes much less time to do a new prediction with new inputs.This project is aiming to predict pressure and velocity fields around an airfoil directly from
 geometry + flow conditions, skipping the iterative CFD solve.
 
-## Dataset
+### Dataset
 
 This project use AirfRANS (Bonnet et al., 2022) dataset, a dataset for studying two-dimentional incompressible steady-state Reynolds-Averaged Navier-Stokes equations over airfoils at a sub-sonic regime and for different angles of attack. There are 800 samples for the training set and 200 samples for the test set. The features (inputs) are: x and y coordinate of mesh points, x and y component of inlet velocity, distance to airfoil and normal x, y component. The targets (outputs) are: x and y component of velocity, pressure and turbulent viscosity.
 
@@ -24,8 +48,7 @@ https://github.com/Extrality/AirfRANS
 
 https://arxiv.org/abs/2212.07564
 
-
-## Method
+### Method
 
 **FNO** — interpolates node features onto a regular grid, applies
 Fourier layers (spectral convolution in truncated Fourier space), then projects
@@ -41,7 +64,7 @@ meshes are all-quadrilateral, so the edges are the four sides of every cell
 (~725k directed edges per simulation vs. ~1.65M for k-NN, and about half the training time: ~3-4 h vs. ~8 h on CPU).
 Its results are in the graph ablation below.
 
-## Results
+### Results
 
 All numbers below are from the AirfRANS test set.  Validation-set numbers were checked against these and matched within a few percentage points across every channel, confirming the tuning process didn't overfit to val.
 
@@ -78,21 +101,10 @@ distribution is heavy-tailed (a handful of high-angle-of-attack
 simulations dominate the mean — see `comparison.ipynb`), not uniformly
 poor across the test set.
 
-These are the originally published models. The GNN later retrained for lift and drag
-(surface loss weight and a global shape context, 3 seeds; see
-[Lift and drag](#lift-and-drag-work-in-progress)) is better on every channel. Its 3-seed
-ensemble, on the same test set:
+These are the originally published models. The GNN retrained for lift and drag in
+[Part 2](#part-2--retraining-the-gnn-for-lift-and-drag) is better on every channel.
 
-| Target | all points | surface |
-|----------|----------:|--------:|
-| vx       | 18.6%     | 3.6%    |
-| vy       | 28.9%     | 3.1%    |
-| pressure | 34.3%     | 11.4%   |
-| nu_t     | 40.3%     | 2.1%    |
-
-The live API still serves the published GNN.
-
-## Discussion
+### Discussion
 
 FNO requires interpolating features from points to a regular grid, then interpolating
 the grid output back to points. This point-grid-point transformation introduces an error
@@ -151,6 +163,10 @@ of the gaps, so only the larger ones (surface `nu_t`, all-points `vy`) should be
 
 Compared with FNO, GNN's nodes are the mesh points themselves, there is no need for a point-grid-point transformation, so GNN wins mechanistically, and this can clearly be seen from the L2 error comparison. But GNN took about 14x longer to train (8.2 h on CPU vs. 35 min on MPS, so not the same hardware). Nonetheless, GNN also struggles on pressure prediction, correlated with angle of attack. The challenge is in physics, not model architecture.
 
+*Update: [Part 2](#part-2--retraining-the-gnn-for-lift-and-drag) revisits this. Weighting the
+surface in the loss and giving every node the airfoil's shape cut the GNN's pressure error from
+57% to 34% over all points.*
+
 Therefore I also tried adding a physics constraint directly: a no-slip penalty on GNN
 training, penalising predicted velocity at surface nodes (which is exactly zero by the
 no-slip boundary condition). Measured directly at the metric this penalty targets, after
@@ -178,7 +194,11 @@ directly, so that explanation is not needed.
 
 The penalty was not used in the final GNN.
 
-### Lift and drag (work in progress)
+---
+
+## Part 2 · Retraining the GNN for lift and drag
+
+### Why the forces were wrong
 
 Good field errors did not give usable forces. Integrating the GNN's predicted fields
 over the surface, on the 200 test simulations:
@@ -195,19 +215,33 @@ integrated over carry almost no weight in the loss. And after 4 k-NN hops a surf
 sees only about 1e-4 chord around itself, so it cannot know the airfoil's camber or
 thickness, while surface pressure depends on the whole shape.
 
-Two options were added to `train_gnn.py`: `--surface-weight` (an extra MSE term on the
-surface points) and `--global-context` (a PointNet-style encoder that pools the surface
-shape into one vector appended to every node). A first ablation (100 simulations,
-15 epochs, 40 validation simulations) found that the surface weight fixes the wall
-(wall speed 0.28 to 0.06 U, negative Cd 30 to 3 of 40) but not Cl, and that the global
-context made Cl worse (MAE 0.26 to 0.45). Diagnosing the encoder showed a scaling
-problem: the normaliser is fit over all mesh points, and normals are zero off the surface,
-so on the surface the normalised normals reach about ±20 while y spans about 0.5. The
-encoder saw almost only the normals, and its output dominated the first SAGE layer. The
-encoder now standardises its inputs with surface-point statistics and layer-normalises its
-output. At 15 epochs this still did not improve Cl, but trained for 50 epochs on 300
-simulations, both options together give the best forces so far, on the same 40 validation
-simulations:
+### What was added
+
+Two options in `train_gnn.py`:
+
+- `--surface-weight W`: loss = MSE(all points) + W × MSE(surface points), so the points the
+  forces are integrated over carry real weight.
+- `--global-context D`: a PointNet-style encoder. An MLP on each surface point's (x, y, nx, ny),
+  mean- and max-pooled over the airfoil, gives one vector that is appended to every node, so
+  every node knows the shape.
+
+`evaluate_gnn.py` integrates Cl and Cd from the predicted fields with AirfRANS's own force code,
+and compares them with the same integral of the CFD solution.
+
+### Ablation, and a scaling bug in the encoder
+
+A first ablation (100 simulations, 15 epochs, 40 validation simulations) found that the surface
+weight fixes the wall (wall speed 0.28 to 0.06 U, negative Cd 30 to 3 of 40) but not Cl, and
+that the global context made Cl worse (MAE 0.26 to 0.45). Diagnosing the encoder showed a scaling
+problem: the normaliser is fit over all mesh points, and normals are zero off the surface, so on
+the surface the normalised normals reach about ±20 while y spans about 0.5. The encoder saw
+almost only the normals, and its output dominated the first SAGE layer. The encoder now
+standardises its inputs with surface-point statistics and layer-normalises its output.
+
+### Longer training
+
+At 15 epochs this still did not improve Cl, but trained for 50 epochs on 300 simulations, both
+options together give the best forces, on the same 40 validation simulations:
 
 | | Cl MAE | Cd MAE | negative Cd | surface pressure error |
 |---|---:|---:|---:|---:|
@@ -218,8 +252,10 @@ simulations:
 The short ablation was misleading: the component that most needed training looked harmful
 after 15 epochs.
 
-**Full training, test set.** Both options, all training simulations, 50 epochs, 3 seeds
-(Colab T4), on the 200 test simulations:
+### Full training, test set
+
+Both options, all training simulations, 50 epochs, 3 seeds (Colab T4,
+`colab_train_forces.ipynb`), on the 200 test simulations:
 
 | | Cl MAE | Cl Spearman | Cd MAE | negative Cd | pressure error (all / surface) |
 |---|---:|---:|---:|---:|---:|
@@ -227,69 +263,33 @@ after 15 epochs.
 | new GNN, single seeds | 0.096–0.127 | 0.956–0.980 | 0.018–0.036 | 57–133 / 200 | 44–46% / 14–16% |
 | new GNN, 3-seed ensemble | 0.086 | 0.980 | 0.018 | 82 / 200 | 34% / 11% |
 
-Lift is now usable: the ensemble's Cl error is less than 40% of the published model's, and the
-seed spread flags bad answers (Spearman 0.41 between spread and error; 14 of the 18 cases with
-a Cl error above 0.2 are in the 20% with the largest spread, and dropping that 20% brings the
-Cl MAE to 0.063). Drag is not: the Cd ranking is still wrong (Spearman -0.21), and the viscous
-drag changes sign from seed to seed (negative in 121, 19 and 84 of 200 cases), because the
-wall speed is now small (0.02–0.04 U) but its direction is not reliable. Pressure drag is still
-too low on average.
-Plan, numbers and commands:
-[docs/retrain-for-forces.md](docs/retrain-for-forces.md).
+Every field improved too (3-seed ensemble; the published GNN's numbers are in Part 1):
 
-## Limitations
+| Target | all points | surface |
+|----------|----------:|--------:|
+| vx       | 18.6%     | 3.6%    |
+| vy       | 28.9%     | 3.1%    |
+| pressure | 34.3%     | 11.4%   |
+| nu_t     | 40.3%     | 2.1%    |
 
-- **Single train/val/test split, no cross-validation.** Most reported numbers are single-seed
-  point estimates with no error bars. Only the retrained GNN has 3 seeds, and its spread is
-  not small: Cl MAE 0.096 to 0.127, negative Cd in 57 to 133 of 200 test cases.
-- **The headline GNN uses a k-NN graph (k=8), not the true mesh connectivity.** The
-  mesh-graph variant (`--graph mesh`) was trained and gave similar overall accuracy (see the
-  graph ablation), but with a single seed and no depth sweep, so the effect of the graph
-  choice is only roughly measured.
-- **No edge features.** The GNN uses bare connectivity only, no relative position or
-  distance on edges.
-- **Limited hyperparameter search.** Grid resolution was chosen from a small, quick sweep
-  on 3 simulations; neither model's architecture hyperparameters (hidden channels, depth,
-  learning rate) were swept systematically.
-- **The no-slip penalty experiment above used the wrong target** (normalised zero, i.e. the
-  mean velocity). The corrected penalty has not been re-run, and it was never tried on the FNO.
-- **Little uncertainty quantification.** The FNO and the published GNN produce point
-  predictions only. The retrained GNN's seed spread in Cl flags its bad lift predictions
-  (Spearman 0.41 with the error), but it has not been calibrated or checked for the fields.
-- **Drag is not usable yet.** The retrained GNN predicts lift well (ensemble Cl MAE 0.086 on
-  the test set), but its Cd ranking is wrong and 82 of 200 test cases have negative Cd; see
-  [Lift and drag](#lift-and-drag-work-in-progress). The published GNN's lift was not usable
-  either (Cl MAE 0.225).
+**Lift is now usable.** The ensemble's Cl error is less than 40% of the published model's, and
+the seed spread flags bad answers: Spearman 0.41 between spread and error; 14 of the 18 cases
+with a Cl error above 0.2 are in the 20% with the largest spread, and dropping that 20% brings
+the Cl MAE to 0.063.
 
-## Future work
+**Drag is not.** The Cd ranking is still wrong (Spearman −0.21), and the viscous drag changes
+sign from seed to seed (negative in 121, 19 and 84 of 200 cases), because the wall speed is now
+small (0.02–0.04 U) but its direction is not reliable. Pressure drag is still too low on average.
 
-- A geometry-aware FNO variant (GeoFNO, U-FNO) to close the grid-representation gap
-  directly, rather than working around it with a density-weighted loss.
-- Add edge features (relative position, distance) and edge/node update blocks on the mesh
-  graph for a MeshGraphNet-faithful model, keeping the two SAGEConv models as baselines.
-  The mesh graph has a smaller receptive field than k-NN, so this likely needs more
-  message-passing blocks than the current 4.
-- Per-channel loss weighting, rather than one weight map/penalty shared identically across
-  all four outputs, to avoid the cross-channel interference seen in the density-weighted
-  FNO (`vy` regression).
-- Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
-  experiment (no-slip or divergence-free): full-scale
-  training, a wider weight sweep, and a warmup schedule that introduces the penalty only
-  after the main objective has stabilised.
-- Investigate the angle-of-attack correlation further — e.g. reweighted sampling of
-  high-AoA simulations during training, since that's the identified driver of the
-  pressure-prediction difficulty shared by both models.
-- Uncertainty quantification beyond the Cl spread: calibrate the seed spread, extend it to
-  the fields and Cd, and serve it with each prediction as a trust signal.
-- Fix drag at the wall: re-run the no-slip term with the corrected target, or predict the
-  wall shear directly instead of differentiating a near-zero velocity.
-- Evaluate on airfoil shapes genuinely outside the training distribution, not just a
-  held-out split of the same shape family.
+Plan, all numbers and commands: [docs/retrain-for-forces.md](docs/retrain-for-forces.md).
 
+---
 
-## Deployment: live API on Google Cloud Run
+## Part 3 · Deployment and tooling
 
-The k-NN GNN runs as a "what-if" API: pick one of 20 test airfoils, change the
+### Live API on Google Cloud Run
+
+The published k-NN GNN (Part 1) runs as a "what-if" API: pick one of 20 test airfoils, change the
 angle of attack or inflow speed, and get the predicted fields back. AirfRANS sets
 the angle of attack through the inflow direction rather than by rotating the
 airfoil, so the same mesh with new inlet features is a valid input. Inputs outside
@@ -325,9 +325,101 @@ model.pt, normaliser,                                        │
 
 ```bash
 pip install -r serve/requirements.txt && pip install --no-deps -e .
-python scripts/export_serving.py --out serving_artifacts          # add --upload tingluzhang/airfrans-gnn
-ARTIFACT_DIR=serving_artifacts uvicorn serve.app:app --port 7860  # then open localhost:7860/docs
+python scripts/export_serving.py --out data/serving_artifacts     # add --upload tingluzhang/airfrans-gnn
+ARTIFACT_DIR=data/serving_artifacts uvicorn serve.app:app --port 7860  # then open localhost:7860/docs
 ```
+
+### Models on the Hugging Face Hub
+
+[tingluzhang/airfrans-gnn](https://huggingface.co/tingluzhang/airfrans-gnn) has two branches:
+
+| branch | model | used by |
+|---|---|---|
+| `main` | the published GNN (Part 1) | the Cloud Run API |
+| `forces-v2` | the GNN retrained for lift and drag (Part 2): seed 44 as `model.pt`, all 3 seeds in `members/` | [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) |
+
+`forces-v2` stays off `main` until drag is fixed, so the live API keeps a model whose behaviour is
+known. Its model card (from `docs/model_cards/forces-v2.md`) lists the test-set numbers and the
+drag caveat. aero-lab-agent runs the model in NumPy, including the shape encoder; on its 20
+validation cases the mean |Cl error| fell from 0.25 to 0.09.
+
+### Interactive explorer
+
+`scripts/export_web.py` writes test-set predictions of the FNO and the published GNN as static
+files for the explorer on the portfolio site (link at the top).
+
+---
+
+## Part 4 · Limitations and future work
+
+### Limitations
+
+**Across the project**
+
+- **Single train/val/test split, no cross-validation.** Most reported numbers are single-seed
+  point estimates with no error bars. Only the retrained GNN has 3 seeds, and its spread is
+  not small: Cl MAE 0.096 to 0.127, negative Cd in 57 to 133 of 200 test cases.
+- **Limited hyperparameter search.** Grid resolution was chosen from a small, quick sweep
+  on 3 simulations; neither model's architecture hyperparameters (hidden channels, depth,
+  learning rate) were swept systematically.
+
+**Part 1 · FNO vs GNN**
+
+- **The headline GNN uses a k-NN graph (k=8), not the true mesh connectivity.** The
+  mesh-graph variant (`--graph mesh`) was trained and gave similar overall accuracy (see the
+  graph ablation), but with a single seed and no depth sweep, so the effect of the graph
+  choice is only roughly measured.
+- **No edge features.** The GNN uses bare connectivity only, no relative position or
+  distance on edges.
+- **The no-slip penalty experiment above used the wrong target** (normalised zero, i.e. the
+  mean velocity). The corrected penalty has not been re-run, and it was never tried on the FNO.
+
+**Part 2 · Lift and drag**
+
+- **Little uncertainty quantification.** The FNO and the published GNN produce point
+  predictions only. The retrained GNN's seed spread in Cl flags its bad lift predictions
+  (Spearman 0.41 with the error), but it has not been calibrated or checked for the fields.
+- **Drag is not usable yet.** The retrained GNN predicts lift well (ensemble Cl MAE 0.086 on
+  the test set), but its Cd ranking is wrong and 82 of 200 test cases have negative Cd; see
+  [Part 2](#full-training-test-set). The published GNN's lift was not usable either
+  (Cl MAE 0.225).
+
+### Future work
+
+**Models**
+
+- A geometry-aware FNO variant (GeoFNO, U-FNO) to close the grid-representation gap
+  directly, rather than working around it with a density-weighted loss.
+- Add edge features (relative position, distance) and edge/node update blocks on the mesh
+  graph for a MeshGraphNet-faithful model, keeping the two SAGEConv models as baselines.
+  The mesh graph has a smaller receptive field than k-NN, so this likely needs more
+  message-passing blocks than the current 4.
+- Per-channel loss weighting, rather than one weight map/penalty shared identically across
+  all four outputs, to avoid the cross-channel interference seen in the density-weighted
+  FNO (`vy` regression).
+
+**Physics and forces**
+
+- Fix drag at the wall: re-run the no-slip term with the corrected target, or predict the
+  wall shear directly instead of differentiating a near-zero velocity.
+- Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
+  experiment (no-slip or divergence-free): full-scale
+  training, a wider weight sweep, and a warmup schedule that introduces the penalty only
+  after the main objective has stabilised.
+- Investigate the angle-of-attack correlation further — e.g. reweighted sampling of
+  high-AoA simulations during training, since that's the identified driver of the
+  pressure-prediction difficulty shared by both models.
+
+**Trust and generalisation**
+
+- Uncertainty quantification beyond the Cl spread: calibrate the seed spread, extend it to
+  the fields and Cd, and serve it with each prediction as a trust signal.
+- Evaluate on airfoil shapes genuinely outside the training distribution, not just a
+  held-out split of the same shape family.
+- Use the seed ensemble in aero-lab-agent's trust gate, and move the live API to the
+  retrained model once drag is fixed.
+
+---
 
 ## Quick start
 
@@ -337,12 +429,12 @@ pip install -e .
 # build the FNO's grid cache + normaliser (run once, ~38 min)
 python scripts/build_cache.py
 
-# train both baselines
+# Part 1: train both baselines
 python scripts/train.py          # FNO, ~35 min on MPS
 python scripts/train_gnn.py      # GNN (SAGE on k-NN), ~8 hrs on CPU
 python scripts/train_gnn.py --graph mesh   # same model on the real mesh graph, ~3-4 hrs on CPU
 
-# evaluate against the held-out val split
+# evaluate against the held-out val split (writes data/results/original/)
 python scripts/evaluate.py
 python scripts/evaluate_gnn.py             # add --graph mesh for the mesh variant
 
@@ -351,6 +443,11 @@ jupyter notebook comparison.ipynb
 
 # final numbers on the true held-out test set (run once)
 jupyter notebook run_testset.ipynb
+
+# Part 2: the force-aware GNN (or colab_train_forces.ipynb on a GPU), then its test-set Cl/Cd
+python scripts/train_gnn.py --surface-weight 1 --global-context 16 --seed 42
+python scripts/evaluate_gnn.py --split test \
+    --checkpoint data/checkpoints/gnn_h32_l4_k8_gc16_lr0.001_s42_sw1.pt --out forces/results_s42.json
 
 # export test-set predictions for the web explorer on the portfolio site
 python scripts/export_web.py --out ../tinglu-portfolio/public/data/airfrans
@@ -372,30 +469,41 @@ airfrans-fno-gnn/
 │   ├── graph_dataset.py     # GNN graph construction (k-NN or real mesh connectivity)
 │   ├── normalise.py         # Normaliser + streaming RunningStats
 │   ├── metrics.py           # point-space relative L2
+│   ├── forces.py            # Cl, Cd from predicted fields (AirfRANS's own force code)
 │   ├── engine.py            # train/val loops, checkpointing, both models
 │   ├── web_export.py        # cropping, sampling and binary encoding for the web explorer
 │   ├── inference.py         # GNN inference from arrays (what the API uses)
 │   ├── serving.py           # on-disk layout of the API's artifacts + a synthetic test fixture
 │   └── models/
 │       ├── fno.py
-│       └── gnn.py
+│       └── gnn.py           # GraphSAGE + the optional surface-shape encoder
 ├── scripts/
 │   ├── build_cache.py       # build the FNO's grid cache (once per resolution)
 │   ├── train.py             # train the FNO
-│   ├── train_gnn.py         # train the GNN
+│   ├── train_gnn.py         # train the GNN (--surface-weight, --global-context, --device cuda)
 │   ├── evaluate.py          # FNO point-space evaluation
-│   ├── evaluate_gnn.py      # GNN point-space evaluation
+│   ├── evaluate_gnn.py      # GNN fields + Cl/Cd, single model or seed ensemble
 │   ├── export_web.py        # test-set predictions -> static files for the portfolio explorer
-│   └── export_serving.py    # weights + 20 test cases -> Hugging Face Hub, for the API
+│   └── export_serving.py    # weights + 20 test cases -> Hugging Face Hub, for the API and the agent
 ├── serve/                   # FastAPI app and its pinned requirements
 ├── Dockerfile               # the image Cloud Run runs
 ├── .github/workflows/       # CI (tests + Docker smoke test) and deploy to Cloud Run
 ├── tests/                   # pytest -- covers several real bugs found during development
+├── docs/
+│   ├── retrain-for-forces.md     # Part 2: diagnosis, plan, every result
+│   └── model_cards/              # Hub model-card notes, one per published export
 ├── initial_investigation.ipynb   # first dataset exploration
 ├── fno_investigation.ipynb       # diagnosing the FNO's training-objective mismatch
 ├── comparison.ipynb              # FNO vs GNN: training curves, timing, accuracy, qualitative plots
 ├── run_testset.ipynb             # final numbers on the true held-out test set
-├── results.json / results_gnn.json / results_test.json   # saved evaluation outputs
-├── checkpoints/              # saved model weights (gitignored)
-└── data/                     # AirfRANS dataset + grid/weight caches (gitignored)
+├── colab_train_forces.ipynb      # Part 2: 3-seed training on a Colab GPU
+└── data/
+    ├── split.json                # train/val split
+    ├── results/                  # evaluation outputs (tracked)
+    │   ├── original/             #   Part 1: FNO and GNN, val and test
+    │   └── forces/               #   Part 2: baseline, ablations, long runs, 3-seed test set
+    ├── Dataset/                  # AirfRANS (gitignored)
+    ├── cache/                    # grid caches, weight maps, normaliser (gitignored)
+    ├── checkpoints/              # model weights + training histories (gitignored)
+    └── serving_artifacts*/       # export_serving.py output (gitignored)
 ```

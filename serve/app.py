@@ -8,7 +8,7 @@ and inflow speed, and get the predicted fields on a subsampled set of points.
     open http://localhost:7860/docs            # interactive docs
 
 Settings (environment variables):
-    ARTIFACT_DIR     folder laid out as in afrans.serving (default: ./serving_artifacts)
+    ARTIFACT_DIR     folder laid out as in afrans.serving (default: ./data/serving_artifacts)
     HF_MODEL_REPO    if ARTIFACT_DIR has no model.pt, download this Hugging Face repo into it
     ALLOWED_ORIGINS  comma-separated CORS origins (default: the portfolio site)
     TORCH_THREADS    CPU threads for inference (default: 2; Cloud Run sets 1 to match its 1 vCPU)
@@ -39,7 +39,7 @@ state = {}
 
 
 def artifact_dir():
-    root = Path(os.environ.get("ARTIFACT_DIR", "serving_artifacts"))
+    root = Path(os.environ.get("ARTIFACT_DIR", "data/serving_artifacts"))
     repo = os.environ.get("HF_MODEL_REPO")
     if not (root / "model.pt").exists() and repo:
         from huggingface_hub import snapshot_download
