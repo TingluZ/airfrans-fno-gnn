@@ -15,6 +15,7 @@ dependencies = [
     "airfrans",
     "matplotlib",
     "pandas",
+    "scikit-learn",   # force_baseline.py comparison only
 ]
 
 [project.optional-dependencies]

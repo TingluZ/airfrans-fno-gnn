@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from torch_geometric.data import Data
 from torch_geometric.utils import to_undirected
 
-from afrans.config import DATA_ROOT, FEATURES, POS, SURFACE, TARGETS
+from afrans.config import CF_SCALE, DATA_ROOT, FEATURES, POS, SURFACE, TARGETS
 
 VTK_QUAD = 9
 
@@ -77,12 +77,35 @@ def node_features(pos, sdf, normals, aoa, u_inf):
     return np.concatenate([pos, inlet, sdf, normals], axis=-1)
 
 
-def build_graph(name, normaliser, k=8, graph="knn"):
+def wall_shear_target(s):
+    """
+    af.Simulation -> (N, 2) float32 training target for the wall-shear output:
+    the CFD kinematic wall shear (tau_x, tau_y) / (0.5 U^2) / CF_SCALE on
+    surface nodes, 0 elsewhere.
+
+    The shear is AirfRANS's own (`wallshearstress(reference=True)`: velocity
+    Jacobian on the CFD mesh, molecular viscosity), the same quantity its
+    force_coefficient integrates for Cd_v, so a perfect prediction gives
+    exactly the CFD friction drag (afrans.forces.viscous_coefficients).
+    Costs ~0.4 s per simulation (the Jacobian over the whole mesh), which is
+    why it is only computed when asked for and then kept in the graph cache.
+
+    Both components, not the magnitude: ~10% of surface points have shear
+    against the flow (around stagnation and in separated regions), and the
+    sign matters for the integral.
+    """
+    q = 0.5 * float(s.inlet_velocity) ** 2
+    return (s.wallshearstress(reference=True) / (q * CF_SCALE)).astype(np.float32)
+
+
+def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False):
     """
     One simulation -> one PyG Data object, fully in normalised space.
 
     Bare connectivity only: edge_index and nothing else on the edges
     (no edge_attr such as relative position or distance).
+
+    wall_shear: also attach data.wss, the wall-shear target (wall_shear_target).
     """
     import airfrans as af  # only needed with the raw dataset, not for serving
 
@@ -105,13 +128,16 @@ def build_graph(name, normaliser, k=8, graph="knn"):
     x = normaliser.transform_feature(sim[:, FEATURES]).astype(np.float32)
     y = normaliser.transform_target(sim[:, TARGETS]).astype(np.float32)
 
-    return Data(
+    data = Data(
         x = torch.from_numpy(x),
         edge_index = edge_index,
         y=torch.from_numpy(y),
         pos = torch.from_numpy(pos.astype(np.float32)),
         surface = torch.from_numpy(sim[:, SURFACE] >0.5)
     )
+    if wall_shear:
+        data.wss = torch.from_numpy(wall_shear_target(s))
+    return data
 
 def surface_feature_stats(names, normaliser, max_sims=50):
     """
@@ -141,13 +167,18 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     disk, too big for Google Drive. The cache is only valid for the
     normaliser and graph settings it was built with, so its folder name
     should encode them (train_gnn.py does).
+
+    wall_shear: graphs carry data.wss (the wall-shear target). A cached graph
+    built without it is rebuilt once and saved again with it, so one cache
+    folder serves runs with and without the shear output.
     """
 
-    def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None):
+    def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None, wall_shear=False):
         self.names = names
         self.normaliser = normaliser
         self.k = k
         self.graph = graph
+        self.wall_shear = wall_shear
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -156,16 +187,27 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
         return len(self.names)
 
     def __getitem__(self, i):
+        def build():
+            return build_graph(self.names[i], self.normaliser, self.k, self.graph,
+                               wall_shear=self.wall_shear)
+
         if self.cache_dir is None:
-            return build_graph(self.names[i], self.normaliser, self.k, self.graph)
+            return build()
         path = self.cache_dir / f"{self.names[i]}.pt"
         if path.exists():
             d = torch.load(path, weights_only=True)
-            return Data(x=d["x"], edge_index=d["edge_index"].long(), y=d["y"],
-                        pos=d["pos"], surface=d["surface"])
-        data = build_graph(self.names[i], self.normaliser, self.k, self.graph)
+            if not self.wall_shear or "wss" in d:
+                data = Data(x=d["x"], edge_index=d["edge_index"].long(), y=d["y"],
+                            pos=d["pos"], surface=d["surface"])
+                if self.wall_shear:
+                    data.wss = d["wss"]
+                return data
+        data = build()
+        saved = {"x": data.x, "edge_index": data.edge_index.int(), "y": data.y,
+                 "pos": data.pos, "surface": data.surface}
+        if self.wall_shear:
+            saved["wss"] = data.wss
         tmp = path.with_suffix(".tmp")  # atomic: a killed run never leaves half a file
-        torch.save({"x": data.x, "edge_index": data.edge_index.int(), "y": data.y,
-                    "pos": data.pos, "surface": data.surface}, tmp)
+        torch.save(saved, tmp)
         tmp.replace(path)
         return data
