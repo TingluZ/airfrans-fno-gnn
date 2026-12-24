@@ -14,10 +14,16 @@ definition its benchmark uses:
                  on the predicted velocity at the first points off the wall)
 Both are divided by 0.5 * rho * U^2 * chord and projected on the drag
 (along the inflow) and lift (perpendicular) directions.
+
+A model with a wall-shear output (models.gnn, wall_shear=True) predicts tau_w
+itself; viscous_coefficients integrates that the same way, so the viscous
+part no longer depends on the velocity just off the wall.
 """
 
 import numpy as np
 from scipy.stats import spearmanr
+
+from afrans.config import CF_SCALE
 
 FORCE_KEYS = ("cd", "cd_p", "cd_v", "cl", "cl_p", "cl_v")
 
@@ -41,6 +47,46 @@ def force_coefficients(sim, pred):
     sim.pressure = pred[:, 2:3]
     sim.nu_t = pred[:, 3:4]
     return _flatten(sim.force_coefficient()), _flatten(sim.force_coefficient(reference=True))
+
+
+def shear_from_output(shear, u_inf):
+    """model's wall-shear output (units of CF_SCALE * 0.5 U^2) -> kinematic shear, m^2/s^2"""
+    return np.asarray(shear, dtype=np.float64) * CF_SCALE * 0.5 * float(u_inf) ** 2
+
+
+def viscous_coefficients(sim, wss_surface):
+    """
+    af.Simulation + kinematic wall shear on its surface nodes ((n_surface, 2),
+    in the order of sim.surface) -> (cd_v, cl_v)
+
+    The viscous half of Simulation.force(), with tau_w given instead of
+    derived from the velocity: tau_w is moved to the airfoil polyline's
+    points, averaged onto its segments (point -> cell data), multiplied by
+    segment length, summed, rotated into the inflow frame and divided by
+    0.5 U^2 (rho cancels: the shear is kinematic). Fed the CFD shear, this
+    returns exactly the dataset's Cd_v (tests/test_forces.py).
+    """
+    from airfrans.reorganize import reorganize
+
+    wss = reorganize(sim.position[sim.surface], sim.airfoil_position, np.asarray(wss_surface, np.float64))
+    foil = sim.airfoil.copy()
+    foil.point_data["wss"] = wss
+    foil = foil.ptc(pass_point_data=False)
+    fx, fy = (foil.cell_data["wss"] * foil.cell_data["Length"].reshape(-1, 1)).sum(axis=0)
+    a, q = float(sim.angle_of_attack), 0.5 * float(sim.inlet_velocity) ** 2
+    return float((np.cos(a) * fx + np.sin(a) * fy) / q), float((-np.sin(a) * fx + np.cos(a) * fy) / q)
+
+
+def with_shear_head(f_pred, cd_v, cl_v):
+    """
+    Force dict from force_coefficients -> the same with the viscous part taken
+    from the wall-shear output. The velocity-gradient values are kept as
+    cd_v_field / cl_v_field for comparison.
+    """
+    out = dict(f_pred, cd_v_field=f_pred["cd_v"], cl_v_field=f_pred["cl_v"], cd_v=cd_v, cl_v=cl_v)
+    out["cd"] = out["cd_p"] + cd_v
+    out["cl"] = out["cl_p"] + cl_v
+    return out
 
 
 def wall_slip(pred, surface, u_inf):

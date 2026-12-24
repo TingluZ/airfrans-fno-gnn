@@ -43,6 +43,9 @@ def main():
                    help="loss = MSE(all points) + w * MSE(surface points); try 1")
     p.add_argument("--global-context", type=int,
                    help="width of the pooled airfoil-shape vector given to every node; try 16")
+    p.add_argument("--wall-shear-weight", type=float,
+                   help="> 0 adds a wall-shear output, loss + w * MSE(shear on the surface); try 1. "
+                        "Friction drag then comes from it (docs/drag-field-model.md)")
     p.add_argument("--device", default="cpu",
                    help="cpu (default, as the published runs), cuda on Colab, or auto")
     p.add_argument("--graph-cache", metavar="DIR",
@@ -67,6 +70,7 @@ def main():
         "no_slip_weight": args.no_slip_weight,
         "surface_weight": args.surface_weight,
         "global_context": args.global_context,
+        "wall_shear_weight": args.wall_shear_weight,
     }
 
     train_cfg = TrainConfig(**{k: v for k, v in overrides.items() if v is not None},
@@ -86,10 +90,11 @@ def main():
     if args.graph_cache:
         g = f"knn{train_cfg.k_neighbors}" if train_cfg.graph == "knn" else train_cfg.graph
         cache = Path(args.graph_cache) / g   # graphs don't depend on the model, only on these
+    ws = train_cfg.wall_shear_weight > 0
     train_ds = AirfRANSGraphDataset(train_names, norm, k=train_cfg.k_neighbors,
-                                    graph=train_cfg.graph, cache_dir=cache)
+                                    graph=train_cfg.graph, cache_dir=cache, wall_shear=ws)
     val_ds = AirfRANSGraphDataset(val_names, norm, k=train_cfg.k_neighbors,
-                                  graph=train_cfg.graph, cache_dir=cache)
+                                  graph=train_cfg.graph, cache_dir=cache, wall_shear=ws)
     print(f"train {len(train_ds)} sims, val {len(val_ds)} sims, graph={train_cfg.graph}")
 
     train_loader = DataLoader(train_ds, batch_size=train_cfg.batch_size, shuffle=True, num_workers = train_cfg.num_workers)

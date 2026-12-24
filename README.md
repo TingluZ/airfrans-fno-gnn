@@ -429,8 +429,10 @@ files for the explorer on the portfolio site (link at the top).
 **Physics and forces**
 
 - Fix drag at the wall: predict the wall shear directly instead of differentiating a near-zero
-  velocity, learn the surface pressure as a correction to a panel method, then add a Cd loss.
-  The scalar baseline (Part 2) is the bar: Cd MAE 0.0006 on the test set.
+  velocity (the `--wall-shear-weight` output is in place, pilot run pending:
+  [docs/drag-field-model.md](docs/drag-field-model.md)), learn the surface pressure as a
+  correction to a panel method, then add a Cd loss. The scalar baseline (Part 2) is the bar:
+  Cd MAE 0.0006 on the test set.
 - Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
   experiment (no-slip or divergence-free): full-scale
   training, a wider weight sweep, and a warmup schedule that introduces the penalty only
@@ -515,7 +517,7 @@ airfrans-fno-gnn/
 ├── scripts/
 │   ├── build_cache.py       # build the FNO's grid cache (once per resolution)
 │   ├── train.py             # train the FNO
-│   ├── train_gnn.py         # train the GNN (--surface-weight, --global-context, --device cuda)
+│   ├── train_gnn.py         # train the GNN (--surface-weight, --global-context, --wall-shear-weight)
 │   ├── evaluate.py          # FNO point-space evaluation
 │   ├── evaluate_gnn.py      # GNN fields + Cl/Cd, single model or seed ensemble
 │   ├── precompute_forces.py # CFD Cl/Cd of every simulation -> data/results/forces/cfd_coefficients.json
@@ -529,6 +531,7 @@ airfrans-fno-gnn/
 ├── docs/
 │   ├── retrain-for-forces.md     # Part 2: diagnosis, plan, every result
 │   ├── force-baseline.md         # Part 2: the scalar drag baseline and what it means for the GNN
+│   ├── drag-field-model.md       # Part 2: the wall-shear output for friction drag, and its pilot
 │   └── model_cards/              # Hub model-card notes, one per published export
 ├── initial_investigation.ipynb   # first dataset exploration
 ├── fno_investigation.ipynb       # diagnosing the FNO's training-objective mismatch

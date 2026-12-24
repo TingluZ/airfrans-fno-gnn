@@ -50,7 +50,7 @@ def test_graph_cache_builds_once_and_round_trips(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_build(name, normaliser, k, graph):
+    def fake_build(name, normaliser, k, graph, wall_shear=False):
         calls.append(name)
         return Data(x=torch.randn(5, 7), edge_index=torch.tensor([[0, 1], [1, 0]]),
                     y=torch.randn(5, 4), pos=torch.randn(5, 2),
@@ -64,3 +64,34 @@ def test_graph_cache_builds_once_and_round_trips(tmp_path, monkeypatch):
     assert second.edge_index.dtype == torch.long  # stored as int32, PyG needs int64
     for key in ("x", "edge_index", "y", "pos", "surface"):
         assert torch.equal(first[key], second[key])
+
+
+def test_wall_shear_rebuilds_a_cache_entry_made_without_it(tmp_path, monkeypatch):
+    """One cache folder serves runs with and without the shear output: a graph
+    cached without data.wss is rebuilt once for a shear run, then read back."""
+    import torch
+    from torch_geometric.data import Data
+
+    import afrans.graph_dataset as gd
+
+    calls = []
+
+    def fake_build(name, normaliser, k, graph, wall_shear=False):
+        calls.append(wall_shear)
+        d = Data(x=torch.randn(5, 7), edge_index=torch.tensor([[0, 1], [1, 0]]),
+                 y=torch.randn(5, 4), pos=torch.randn(5, 2),
+                 surface=torch.tensor([True, False, False, False, False]))
+        if wall_shear:
+            d.wss = torch.randn(5, 2)
+        return d
+
+    monkeypatch.setattr(gd, "build_graph", fake_build)
+    cache = tmp_path / "knn8"
+    gd.AirfRANSGraphDataset(["sim_a"], None, cache_dir=cache)[0]           # plain run fills the cache
+    ds = gd.AirfRANSGraphDataset(["sim_a"], None, cache_dir=cache, wall_shear=True)
+    first, second = ds[0], ds[0]
+    plain_again = gd.AirfRANSGraphDataset(["sim_a"], None, cache_dir=cache)[0]
+
+    assert calls == [False, True]          # rebuilt once with the shear, then read from disk
+    assert torch.equal(first.wss, second.wss)
+    assert "wss" not in plain_again        # a plain run does not see it

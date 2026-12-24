@@ -3,7 +3,7 @@ import torch
 from torch_geometric.data import Batch, Data
 
 from afrans.config import N_TARGETS
-from afrans.engine import gnn_forward, gnn_loss
+from afrans.engine import gnn_forward, gnn_loss, gnn_step_loss
 from afrans.graph_dataset import knn_edges
 from afrans.models.gnn import GNN
 
@@ -107,3 +107,45 @@ def test_context_is_layer_normed():
         ctx = model.encoder(d.x * 30, d.surface, torch.zeros(len(d.x), dtype=torch.long))
     torch.testing.assert_close(ctx.mean(-1), torch.zeros(1), atol=1e-5, rtol=0)
     torch.testing.assert_close(ctx.std(-1, unbiased=False), torch.ones(1), atol=1e-3, rtol=0)
+
+
+def test_shear_output_is_extra_and_off_by_default():
+    """The shear channels are added on top of the 4 fields: callers that only
+    want fields (inference, serving) get (N, 4) whatever the model."""
+    d = _sim(6)
+    plain, shear_model = GNN(8, 2), GNN(8, 2, wall_shear=True)
+    assert plain(d.x, d.edge_index).shape == (len(d.x), N_TARGETS)
+    assert shear_model(d.x, d.edge_index).shape == (len(d.x), N_TARGETS)
+    fields, shear = shear_model(d.x, d.edge_index, return_shear=True)
+    assert fields.shape == (len(d.x), N_TARGETS) and shear.shape == (len(d.x), 2)
+    with pytest.raises(ValueError, match="wall-shear"):
+        plain(d.x, d.edge_index, return_shear=True)
+
+
+def test_wall_shear_loss_counts_surface_nodes_only():
+    d = _sim(7)
+    d.wss = torch.randn(len(d.x), 2)
+    out, shear = d.y.clone(), torch.zeros(len(d.x), 2)
+    shear[~d.surface] = 100.0   # off-surface shear is meaningless and must cost nothing
+    loss = gnn_loss(out, d, shear=shear, wall_shear_weight=0.5)
+    torch.testing.assert_close(loss, 0.5 * (d.wss[d.surface] ** 2).mean())
+    with pytest.raises(ValueError, match="shear output"):
+        gnn_loss(out, d, wall_shear_weight=0.5)
+
+
+def test_shear_head_trains():
+    """a few optimiser steps on one graph lower the shear loss: gradients reach it"""
+    torch.manual_seed(0)
+    d = _sim(8)
+    d.wss = torch.randn(len(d.x), 2)
+    d.batch = torch.zeros(len(d.x), dtype=torch.long)
+    model = GNN(16, 2, wall_shear=True)
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    losses = []
+    for _ in range(30):
+        opt.zero_grad()
+        loss = gnn_step_loss(model, d, wall_shear_weight=1.0)
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+    assert losses[-1] < 0.8 * losses[0]

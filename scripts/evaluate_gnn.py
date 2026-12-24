@@ -10,6 +10,11 @@ RMSE / training std (as before), and now also lift and drag: Cl and Cd
 integrated from the predicted fields with AirfRANS's own force code
 (afrans.forces), compared with the same integral of the CFD solution.
 
+A model trained with --wall-shear-weight predicts the wall shear too; its
+friction drag (cd_v, cl_v) then comes from integrating that output, and the
+velocity-gradient values are kept as cd_v_field / cl_v_field. The shear
+output itself is scored as MAE in skin-friction units against the CFD shear.
+
 With several checkpoints, the ensemble prediction is the mean of the
 members' fields, and the Cl spread across members is checked as a trust
 signal: does a large spread go with a large error?
@@ -22,9 +27,17 @@ import airfrans as af
 import numpy as np
 import torch
 
-from afrans.config import CACHE_DIR, CKPT_DIR, DATA_ROOT, RESULTS_DIR, TARGET_NAMES, TrainConfig
+from afrans.config import CACHE_DIR, CF_SCALE, CKPT_DIR, DATA_ROOT, RESULTS_DIR, TARGET_NAMES, TrainConfig
 from afrans.engine import resolve_device
-from afrans.forces import force_coefficients, force_summary, spread_vs_error, wall_slip
+from afrans.forces import (
+    force_coefficients,
+    force_summary,
+    shear_from_output,
+    spread_vs_error,
+    viscous_coefficients,
+    wall_slip,
+    with_shear_head,
+)
 from afrans.graph_dataset import build_graph
 from afrans.metrics import relative_l2, summarize
 from afrans.models.gnn import build_gnn
@@ -39,6 +52,15 @@ def load(path, device):
     model.load_state_dict(ck["model"])
     print(f"{path} (epoch {ck.get('epoch', '?')}, val_loss {ck.get('val_loss', float('nan')):.5f})")
     return model.to(device).eval(), cfg
+
+
+def sim_forces(sim, pred, surf, shear=None):
+    """(predicted, CFD) force dicts; with a shear output, the viscous part comes from it"""
+    f, f_true = force_coefficients(sim, pred)
+    if shear is not None:
+        wss = shear_from_output(shear[surf], float(sim.inlet_velocity))
+        f = with_shear_head(f, *viscous_coefficients(sim, wss))
+    return f, f_true
 
 
 def main():
@@ -64,6 +86,9 @@ def main():
     for _, c in members[1:]:
         if (c.graph, c.k_neighbors) != (cfg.graph, cfg.k_neighbors):
             raise SystemExit("ensemble members must share one graph type and k")
+        if (c.wall_shear_weight > 0) != (cfg.wall_shear_weight > 0):
+            raise SystemExit("ensemble members must all have, or all lack, the wall-shear output")
+    shear_head = cfg.wall_shear_weight > 0
 
     norm = Normaliser()
     norm.load(CACHE_DIR / "normaliser.npz")
@@ -79,11 +104,15 @@ def main():
 
     all_errs, surf_errs, force_rows, cl_members = [], [], [], []
     for i, name in enumerate(names):
-        data = build_graph(name, norm, k=cfg.k_neighbors, graph=cfg.graph).to(device)
+        data = build_graph(name, norm, k=cfg.k_neighbors, graph=cfg.graph,
+                           wall_shear=shear_head).to(device)
         with torch.no_grad():
-            preds = [norm.inverse_target(
-                         m(data.x, data.edge_index, surface=data.surface).cpu().numpy())
-                     for m, _ in members]
+            outs = [m(data.x, data.edge_index, surface=data.surface, return_shear=shear_head)
+                    for m, _ in members]
+        if shear_head:
+            outs, shears = zip(*outs)
+            shears = [s.cpu().numpy() for s in shears]
+        preds = [norm.inverse_target(o.cpu().numpy()) for o in outs]
         pred = np.mean(preds, axis=0)
         true = norm.inverse_target(data.y.cpu().numpy())
         surf = data.surface.cpu().numpy()
@@ -94,11 +123,17 @@ def main():
 
         if not args.no_forces:
             sim = af.Simulation(root=str(DATA_ROOT), name=name)
+            u_inf = float(sim.inlet_velocity)
             if len(members) > 1:
-                cl_members.append([force_coefficients(sim, y)[0]["cl"] for y in preds])
-            f_pred, f_true = force_coefficients(sim, pred)
+                cl_members.append([sim_forces(sim, y, surf, s)[0]["cl"]
+                                   for y, s in zip(preds, shears if shear_head else [None] * len(preds))])
+            shear = np.mean(shears, axis=0) if shear_head else None
+            f_pred, f_true = sim_forces(sim, pred, surf, shear)
             row = {"name": name, **f_pred, **{f"{k}_true": v for k, v in f_true.items()},
-                   "wall_slip": wall_slip(pred, surf, float(sim.inlet_velocity))}
+                   "wall_slip": wall_slip(pred, surf, u_inf)}
+            if shear_head:   # skin-friction error, in cf units (CF_SCALE * shear output)
+                wss_true = data.wss.cpu().numpy()[surf]
+                row["cf_mae"] = float(np.abs(shear[surf] - wss_true).mean() * CF_SCALE)
             force_rows.append(row)
 
         if (i + 1) % 20 == 0:
@@ -132,6 +167,14 @@ def main():
               f"{np.mean([r['cd_p_true'] for r in force_rows]):.4f}, viscous "
               f"{np.mean([r['cd_v'] for r in force_rows]):.4f} vs "
               f"{np.mean([r['cd_v_true'] for r in force_rows]):.4f}")
+        if shear_head:
+            fs["cf_mae"] = float(np.mean([r["cf_mae"] for r in force_rows]))
+            fs["cd_v_negative"] = int(sum(r["cd_v"] < 0 for r in force_rows))
+            fs["cd_v_mae"] = float(np.mean([abs(r["cd_v"] - r["cd_v_true"]) for r in force_rows]))
+            fs["cd_v_field_mae"] = float(np.mean([abs(r["cd_v_field"] - r["cd_v_true"]) for r in force_rows]))
+            print(f"wall-shear output: cf MAE {fs['cf_mae']:.5f}; Cd_v MAE {fs['cd_v_mae']:.5f} "
+                  f"(from the velocity gradient: {fs['cd_v_field_mae']:.5f}); "
+                  f"negative Cd_v {fs['cd_v_negative']}/{fs['n_sims']}")
         if cl_members:
             sv = spread_vs_error(cl_members, [r["cl_true"] for r in force_rows])
             results["ensemble"] = sv

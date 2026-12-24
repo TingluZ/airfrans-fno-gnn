@@ -30,13 +30,30 @@ ablation, where the context made Cl worse):
 - The pooled vector. Unscaled, it was ~6x the node features' norm and
   carried ~80% of the first SAGE layer's input. A LayerNorm brings it to
   unit scale per dimension, like the normalised node features.
+
+Why the optional wall-shear output exists (wall_shear=True)
+-----------------------------------------------------------
+Friction drag is the integral of the wall shear stress. Without this output
+it has to come from the velocity gradient at the wall: the predicted velocity
+of the first points off the wall (~2e-6 chord away) divided by that distance.
+The wall velocity should be zero and a tiny error in it becomes a large,
+sign-unstable shear error, which is why the field-integrated Cd_v was
+unusable. With wall_shear=True the last layer predicts two more channels,
+the skin-friction vector (tau_x, tau_y) / (0.5 U^2) / CF_SCALE, supervised
+on surface nodes only; friction drag then integrates that directly.
+
+It is the last SAGEConv widened by 2 rather than a separate head: shear at a
+wall node is set by the velocity of its neighbours just off the wall, which
+is exactly what that layer aggregates. The forward pass returns only the 4
+field channels unless asked (return_shear=True), so code that only wants the
+fields (inference, serving, export) works unchanged.
 """
 
 import torch
 from torch_geometric.nn import SAGEConv
 from torch_geometric.utils import scatter
 
-from afrans.config import N_FEATURES, N_TARGETS
+from afrans.config import N_FEATURES, N_SHEAR, N_TARGETS
 
 # columns of the node features that describe the shape: x, y, nx, ny
 # (u_xin, u_yin and distance are left out: the inflow is already on every
@@ -75,21 +92,28 @@ class SurfaceEncoder(torch.nn.Module):
 
 
 class GNN(torch.nn.Module):
-    def __init__(self, hidden_channels, n_layers, global_context=0):
+    def __init__(self, hidden_channels, n_layers, global_context=0, wall_shear=False):
         super().__init__()
         self.encoder = SurfaceEncoder(global_context) if global_context else None
+        self.wall_shear = wall_shear
         n_in = N_FEATURES + 2 * global_context
-        dims = [n_in] + [hidden_channels] * (n_layers - 1) + [N_TARGETS]
+        n_out = N_TARGETS + (N_SHEAR if wall_shear else 0)
+        dims = [n_in] + [hidden_channels] * (n_layers - 1) + [n_out]
         self.convs = torch.nn.ModuleList(
             SAGEConv(dims[i], dims[i+1]) for i in range(n_layers)
         )
 
-    def forward(self, x, edge_index, surface=None, batch=None):
+    def forward(self, x, edge_index, surface=None, batch=None, return_shear=False):
         """
         surface: (N,) bool, which nodes lie on the airfoil -- needed only with
         the global context. batch: (N,) graph id per node when several
         simulations share one mini-batch (PyG's batch.batch); None = one graph.
+
+        Returns the (N, 4) normalised fields; with return_shear=True, the
+        tuple (fields, (N, 2) shear), shear meaningful on surface nodes only.
         """
+        if return_shear and not self.wall_shear:
+            raise ValueError("this model has no wall-shear output (wall_shear_weight was 0)")
         if self.encoder is not None:
             if surface is None:
                 raise ValueError("this model has a global context: pass surface=")
@@ -100,9 +124,11 @@ class GNN(torch.nn.Module):
             x = conv(x, edge_index)
             if i < len(self.convs) - 1:
                 x = torch.relu(x)
-        return x
+        if return_shear:
+            return x[:, :N_TARGETS], x[:, N_TARGETS:]
+        return x[:, :N_TARGETS]
 
 
 def build_gnn(train_cfg):
     return GNN(train_cfg.hidden_channels, train_cfg.n_layers,
-               train_cfg.global_context)
+               train_cfg.global_context, wall_shear=train_cfg.wall_shear_weight > 0)

@@ -35,6 +35,13 @@ N_FEATURES = FEATURES.stop - FEATURES.start   # 7
 N_TARGETS = TARGETS.stop - TARGETS.start      # 4
 TARGET_NAMES = COLS[TARGETS]
 
+# Wall shear, the optional extra GNN output (TrainConfig.wall_shear_weight > 0).
+# Target per surface node: the kinematic wall shear stress (tau_x, tau_y) / (0.5 U^2),
+# i.e. the local skin-friction vector, divided by CF_SCALE so it is O(1) like the
+# normalised fields (|cf| is ~0.003 typical, up to ~0.026 at the leading edge).
+CF_SCALE = 0.01
+N_SHEAR = 2
+
 
 @dataclass(frozen=True)
 class GridConfig:
@@ -122,6 +129,7 @@ class TrainConfig:
     no_slip_weight: float = 0.0
     surface_weight: float = 0.0       # GNN only: loss = all-points MSE + surface_weight * surface MSE
     global_context: int = 0           # GNN only: width of the pooled airfoil-shape vector (0 = off)
+    wall_shear_weight: float = 0.0    # GNN only: > 0 adds a wall-shear output and its surface loss
     tag: str = ""                      # e.g. "smoke" -- throwaway/debug runs, folded into run_name
 
     def run_name(self, grid_cfg=None):
@@ -134,9 +142,10 @@ class TrainConfig:
         ns_tag = "" if self.no_slip_weight == 0 else f"_ns{self.no_slip_weight:g}"
         sw_tag = "" if self.surface_weight == 0 else f"_sw{self.surface_weight:g}"
         gc_tag = "" if self.global_context == 0 else f"_gc{self.global_context}"
+        ws_tag = "" if self.wall_shear_weight == 0 else f"_ws{self.wall_shear_weight:g}"
         g = f"k{self.k_neighbors}" if self.graph == "knn" else self.graph
         return (f"{self.model}_h{self.hidden_channels}_l{self.n_layers}_{g}{gc_tag}_lr{self.lr:g}"
-                f"_s{self.seed}{ns_tag}{sw_tag}{extra}")
+                f"_s{self.seed}{ns_tag}{sw_tag}{ws_tag}{extra}")
 
     def to_dict(self):
         return asdict(self)

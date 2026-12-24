@@ -43,7 +43,7 @@ def weighted_mse(pred, target, weight):
     """
     return (((pred-target) ** 2) * weight).mean()
 
-def gnn_loss(out, batch, no_slip_weight=0.0, surface_weight=0.0):
+def gnn_loss(out, batch, no_slip_weight=0.0, surface_weight=0.0, shear=None, wall_shear_weight=0.0):
     """
     MSE over all points, plus optional extra terms on the surface points.
 
@@ -57,21 +57,39 @@ def gnn_loss(out, batch, no_slip_weight=0.0, surface_weight=0.0):
     comparison with the earlier experiment. Note the model works in
     normalised units, where the wall's physical zero velocity is
     -mean/std, not 0 -- the target batch.y already holds that value.
+
+    wall_shear_weight: + w * MSE(shear, batch.wss) over surface points, where
+    shear is the model's wall-shear output (return_shear=True). Both are in
+    units of CF_SCALE, so the term is O(1) like the field MSEs.
     """
     loss = torch.nn.functional.mse_loss(out, batch.y)
-    if surface_weight or no_slip_weight:
+    if surface_weight or no_slip_weight or wall_shear_weight:
         s = batch.surface
     if surface_weight:
         loss = loss + surface_weight * torch.nn.functional.mse_loss(out[s], batch.y[s])
     if no_slip_weight:
         no_slip = ((out[s, 0:2] - batch.y[s, 0:2]) ** 2).mean()
         loss = loss + no_slip_weight * no_slip
+    if wall_shear_weight:
+        if shear is None:
+            raise ValueError("wall_shear_weight > 0 needs the model's shear output")
+        loss = loss + wall_shear_weight * torch.nn.functional.mse_loss(shear[s], batch.wss[s])
     return loss
 
 
-def gnn_forward(model, batch):
+def gnn_forward(model, batch, return_shear=False):
     """one place that knows which batch fields the model takes"""
-    return model(batch.x, batch.edge_index, surface=batch.surface, batch=batch.batch)
+    return model(batch.x, batch.edge_index, surface=batch.surface, batch=batch.batch,
+                 return_shear=return_shear)
+
+
+def gnn_step_loss(model, batch, no_slip_weight=0.0, surface_weight=0.0, wall_shear_weight=0.0):
+    """forward + loss for one batch, with the shear output when the loss uses it"""
+    if wall_shear_weight:
+        out, shear = gnn_forward(model, batch, return_shear=True)
+    else:
+        out, shear = gnn_forward(model, batch), None
+    return gnn_loss(out, batch, no_slip_weight, surface_weight, shear, wall_shear_weight)
 
 
 def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
@@ -90,14 +108,13 @@ def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
     return total / n
 
 def train_one_epoch_gnn(model, loader, opt, device, grad_clip=0.0, no_slip_weight=0.0,
-                        surface_weight=0.0):
+                        surface_weight=0.0, wall_shear_weight=0.0):
     model.train()
     total, n = 0.0, 0
     for batch in loader:
         batch = batch.to(device)
         opt.zero_grad()
-        out = gnn_forward(model, batch)
-        loss = gnn_loss(out, batch, no_slip_weight, surface_weight)
+        loss = gnn_step_loss(model, batch, no_slip_weight, surface_weight, wall_shear_weight)
         loss.backward()
         if grad_clip:
             clip_grad_norm_(model.parameters(), grad_clip)
@@ -120,18 +137,19 @@ def validate(model, loader, device, weight):
     return total / n
 
 @torch.no_grad()
-def validate_gnn(model, loader, device, surface_weight=0.0):
+def validate_gnn(model, loader, device, surface_weight=0.0, wall_shear_weight=0.0):
     """
     Same objective as training, without the no-slip penalty: with a
     surface weight, checkpoints are then picked on the surface too, not
-    only on the far field that dominates the plain MSE.
+    only on the far field that dominates the plain MSE; with a wall-shear
+    weight, on the shear too.
     """
     model.eval()
     total, n = 0.0, 0
     for batch in loader:
         batch = batch.to(device)
-        out = gnn_forward(model, batch)
-        loss = gnn_loss(out, batch, surface_weight=surface_weight)
+        loss = gnn_step_loss(model, batch, surface_weight=surface_weight,
+                             wall_shear_weight=wall_shear_weight)
         total += loss.item() * batch.num_graphs
         n += batch.num_graphs
     return total/n
@@ -198,8 +216,10 @@ def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True):
     for epoch in range(train_cfg.epochs):
         t0 = time.perf_counter()
         train_loss = train_one_epoch_gnn(model, train_loader, opt, device, train_cfg.grad_clip,
-                                         train_cfg.no_slip_weight, train_cfg.surface_weight)
-        val_loss = validate_gnn(model, val_loader, device, train_cfg.surface_weight)
+                                         train_cfg.no_slip_weight, train_cfg.surface_weight,
+                                         train_cfg.wall_shear_weight)
+        val_loss = validate_gnn(model, val_loader, device, train_cfg.surface_weight,
+                                train_cfg.wall_shear_weight)
         history["train"].append(train_loss)
         history["val"].append(val_loss)
 
