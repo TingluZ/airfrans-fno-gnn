@@ -20,7 +20,8 @@ boundary layer, and see per-case errors, on [my portfolio site](https://tingluz.
   Cl MAE 0.225 to 0.086 (3-seed ensemble), the surface pressure error from 54% to 11%, and every
   predicted field got better. The spread between seeds flags the bad lift predictions.
 - **Still to improve:** drag. The Cd ranking is wrong and the viscous drag changes sign between
-  seeds (82 of 200 test cases have negative Cd). Also: calibrating the uncertainty, and moving
+  seeds (82 of 200 test cases have negative Cd). A scalar model on the airfoil parameters alone
+  gets Cd within 0.0006 (Spearman 0.97), which is now the bar the GNN has to reach. Also: calibrating the uncertainty, and moving
   the live API to the retrained model once drag is fixed.
 
 Contents: [Part 1 · FNO vs GNN](#part-1--original-work-fno-vs-gnn) ·
@@ -283,6 +284,33 @@ small (0.02–0.04 U) but its direction is not reliable. Pressure drag is still 
 
 Plan, all numbers and commands: [docs/retrain-for-forces.md](docs/retrain-for-forces.md).
 
+### A scalar baseline for drag
+
+How good could the drag be? A model that never sees a field answers that: each case is
+described by the 9 numbers in its name (angle, NACA parameters, Reynolds number), and a ridge
+regression on those numbers and their pairwise products predicts each coefficient. Fitted on the
+800 training simulations (ridge strength chosen by 5-fold cross-validation there), scored once on
+the 200 test simulations:
+
+| | Cd MAE | Cd Spearman | negative Cd | Cl MAE | Cl Spearman |
+|---|---:|---:|---:|---:|---:|
+| predict the training mean | 0.0034 | – | 0 | 0.498 | – |
+| linear | 0.0010 | 0.944 | 0 | 0.072 | 0.985 |
+| **quadratic** | **0.0006** | **0.969** | **0** | **0.033** | **0.996** |
+| gradient-boosted trees | 0.0006 | 0.957 | 0 | 0.035 | 0.996 |
+| GNN, 3-seed ensemble (above) | 0.0178 | −0.209 | 82 | 0.086 | 0.980 |
+
+The GNN's drag is five times worse than predicting the mean, and the quadratic model is about
+30 times better than the GNN. Its error is 5% of the mean Cd, largest above 10° and on thin
+airfoils, where the flow starts to separate. Boosted trees do no better, so the quadratic is not
+missing structure.
+
+This does not make the GNN pointless: the scalar model only works for NACA shapes described by
+those parameters, and it gives no flow field. It sets the bar for the field route (predict the
+wall shear, learn the pressure as a correction to a panel method, then a Cd loss), and it is a
+validated drag number for [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) inside the
+training envelope. Details: [docs/force-baseline.md](docs/force-baseline.md).
+
 ---
 
 ## Part 3 · Deployment and tooling
@@ -400,8 +428,9 @@ files for the explorer on the portfolio site (link at the top).
 
 **Physics and forces**
 
-- Fix drag at the wall: re-run the no-slip term with the corrected target, or predict the
-  wall shear directly instead of differentiating a near-zero velocity.
+- Fix drag at the wall: predict the wall shear directly instead of differentiating a near-zero
+  velocity, learn the surface pressure as a correction to a panel method, then add a Cd loss.
+  The scalar baseline (Part 2) is the bar: Cd MAE 0.0006 on the test set.
 - Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
   experiment (no-slip or divergence-free): full-scale
   training, a wider weight sweep, and a warmup schedule that introduces the penalty only
@@ -449,6 +478,10 @@ python scripts/train_gnn.py --surface-weight 1 --global-context 16 --seed 42
 python scripts/evaluate_gnn.py --split test \
     --checkpoint data/checkpoints/gnn_h32_l4_k8_gc16_lr0.001_s42_sw1.pt --out forces/results_s42.json
 
+# scalar drag baseline: CFD coefficients for every sim (once, ~6 min), then fit and score
+python scripts/precompute_forces.py
+python scripts/force_baseline.py
+
 # export test-set predictions for the web explorer on the portfolio site
 python scripts/export_web.py --out ../tinglu-portfolio/public/data/airfrans
 
@@ -470,6 +503,8 @@ airfrans-fno-gnn/
 │   ├── normalise.py         # Normaliser + streaming RunningStats
 │   ├── metrics.py           # point-space relative L2
 │   ├── forces.py            # Cl, Cd from predicted fields (AirfRANS's own force code)
+│   ├── naming.py            # case parameters (angle, NACA shape, Re) from a simulation name
+│   ├── force_model.py       # scalar Cl/Cd model: ridge on those parameters, plain NumPy
 │   ├── engine.py            # train/val loops, checkpointing, both models
 │   ├── web_export.py        # cropping, sampling and binary encoding for the web explorer
 │   ├── inference.py         # GNN inference from arrays (what the API uses)
@@ -483,6 +518,8 @@ airfrans-fno-gnn/
 │   ├── train_gnn.py         # train the GNN (--surface-weight, --global-context, --device cuda)
 │   ├── evaluate.py          # FNO point-space evaluation
 │   ├── evaluate_gnn.py      # GNN fields + Cl/Cd, single model or seed ensemble
+│   ├── precompute_forces.py # CFD Cl/Cd of every simulation -> data/results/forces/cfd_coefficients.json
+│   ├── force_baseline.py    # scalar Cl/Cd baselines vs the GNN on the test set
 │   ├── export_web.py        # test-set predictions -> static files for the portfolio explorer
 │   └── export_serving.py    # weights + 20 test cases -> Hugging Face Hub, for the API and the agent
 ├── serve/                   # FastAPI app and its pinned requirements
@@ -491,6 +528,7 @@ airfrans-fno-gnn/
 ├── tests/                   # pytest -- covers several real bugs found during development
 ├── docs/
 │   ├── retrain-for-forces.md     # Part 2: diagnosis, plan, every result
+│   ├── force-baseline.md         # Part 2: the scalar drag baseline and what it means for the GNN
 │   └── model_cards/              # Hub model-card notes, one per published export
 ├── initial_investigation.ipynb   # first dataset exploration
 ├── fno_investigation.ipynb       # diagnosing the FNO's training-objective mismatch
