@@ -10,6 +10,10 @@ RMSE / training std (as before), and now also lift and drag: Cl and Cd
 integrated from the predicted fields with AirfRANS's own force code
 (afrans.forces), compared with the same integral of the CFD solution.
 
+A model trained with --panel-pressure predicts p - p_inv (the potential-flow
+pressure of a panel method); it is added back before any metric, so every
+number here is about the full pressure.
+
 A model trained with --wall-shear-weight predicts the wall shear too; its
 friction drag (cd_v, cl_v) then comes from integrating that output, and the
 velocity-gradient values are kept as cd_v_field / cl_v_field. The shear
@@ -38,7 +42,7 @@ from afrans.forces import (
     wall_slip,
     with_shear_head,
 )
-from afrans.graph_dataset import build_graph
+from afrans.graph_dataset import PRESSURE, build_graph, panel_inputs
 from afrans.metrics import relative_l2, summarize
 from afrans.models.gnn import build_gnn
 from afrans.normalise import Normaliser
@@ -88,7 +92,10 @@ def main():
             raise SystemExit("ensemble members must share one graph type and k")
         if (c.wall_shear_weight > 0) != (cfg.wall_shear_weight > 0):
             raise SystemExit("ensemble members must all have, or all lack, the wall-shear output")
+        if c.panel_pressure != cfg.panel_pressure:
+            raise SystemExit("ensemble members must all use, or all skip, the panel pressure")
     shear_head = cfg.wall_shear_weight > 0
+    panel = cfg.panel_pressure
 
     norm = Normaliser()
     norm.load(CACHE_DIR / "normaliser.npz")
@@ -105,7 +112,10 @@ def main():
     all_errs, surf_errs, force_rows, cl_members = [], [], [], []
     for i, name in enumerate(names):
         data = build_graph(name, norm, k=cfg.k_neighbors, graph=cfg.graph,
-                           wall_shear=shear_head).to(device)
+                           wall_shear=shear_head, panel=panel)
+        if panel:
+            data = panel_inputs(data, norm)
+        data = data.to(device)
         with torch.no_grad():
             outs = [m(data.x, data.edge_index, surface=data.surface, return_shear=shear_head)
                     for m, _ in members]
@@ -113,8 +123,12 @@ def main():
             outs, shears = zip(*outs)
             shears = [s.cpu().numpy() for s in shears]
         preds = [norm.inverse_target(o.cpu().numpy()) for o in outs]
-        pred = np.mean(preds, axis=0)
         true = norm.inverse_target(data.y.cpu().numpy())
+        if panel:   # the model and the target hold p - p_inv: add the potential-flow pressure back
+            p_inv = data.p_inv.cpu().numpy()[:, 0]
+            for y in [*preds, true]:
+                y[:, PRESSURE] += p_inv
+        pred = np.mean(preds, axis=0)
         surf = data.surface.cpu().numpy()
 
         all_errs.append(relative_l2(pred, true))

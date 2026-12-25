@@ -429,9 +429,9 @@ files for the explorer on the portfolio site (link at the top).
 **Physics and forces**
 
 - Fix drag at the wall: predict the wall shear directly instead of differentiating a near-zero
-  velocity (the `--wall-shear-weight` output is in place, pilot run pending:
-  [docs/drag-field-model.md](docs/drag-field-model.md)), learn the surface pressure as a
-  correction to a panel method, then add a Cd loss. The scalar baseline (Part 2) is the bar:
+  velocity (`--wall-shear-weight`: friction drag now right in sign and level), learn the
+  pressure as a correction to a panel method (`--panel-pressure`, pilot pending), then add a Cd
+  loss. Progress and results: [docs/drag-field-model.md](docs/drag-field-model.md). The scalar baseline (Part 2) is the bar:
   Cd MAE 0.0006 on the test set.
 - Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
   experiment (no-slip or divergence-free): full-scale
@@ -507,6 +507,7 @@ airfrans-fno-gnn/
 │   ├── forces.py            # Cl, Cd from predicted fields (AirfRANS's own force code)
 │   ├── naming.py            # case parameters (angle, NACA shape, Re) from a simulation name
 │   ├── force_model.py       # scalar Cl/Cd model: ridge on those parameters, plain NumPy
+│   ├── panel.py             # Hess-Smith panel method: potential-flow Cp on and around the airfoil
 │   ├── engine.py            # train/val loops, checkpointing, both models
 │   ├── web_export.py        # cropping, sampling and binary encoding for the web explorer
 │   ├── inference.py         # GNN inference from arrays (what the API uses)

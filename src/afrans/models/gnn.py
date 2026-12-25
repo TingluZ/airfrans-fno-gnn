@@ -92,11 +92,12 @@ class SurfaceEncoder(torch.nn.Module):
 
 
 class GNN(torch.nn.Module):
-    def __init__(self, hidden_channels, n_layers, global_context=0, wall_shear=False):
+    def __init__(self, hidden_channels, n_layers, global_context=0, wall_shear=False, n_features=N_FEATURES):
+        """n_features: node inputs; N_FEATURES + 1 with the potential-flow Cp (panel_pressure)"""
         super().__init__()
         self.encoder = SurfaceEncoder(global_context) if global_context else None
         self.wall_shear = wall_shear
-        n_in = N_FEATURES + 2 * global_context
+        n_in = n_features + 2 * global_context
         n_out = N_TARGETS + (N_SHEAR if wall_shear else 0)
         dims = [n_in] + [hidden_channels] * (n_layers - 1) + [n_out]
         self.convs = torch.nn.ModuleList(
@@ -131,4 +132,5 @@ class GNN(torch.nn.Module):
 
 def build_gnn(train_cfg):
     return GNN(train_cfg.hidden_channels, train_cfg.n_layers,
-               train_cfg.global_context, wall_shear=train_cfg.wall_shear_weight > 0)
+               train_cfg.global_context, wall_shear=train_cfg.wall_shear_weight > 0,
+               n_features=N_FEATURES + (1 if train_cfg.panel_pressure else 0))

@@ -145,3 +145,59 @@ Predicting the mean Cd_v scores 0.00055 on these sims; the step 1 quadratic mode
   +0.0068) and 14 of 40 cases have negative total Cd. That is step 3.
 
 **Setting carried forward:** `--hidden-channels 64 --wall-shear-weight 1`.
+
+## Step 3: pressure as a correction to a panel method
+
+**Why.** Pressure drag is the integral of p times the x-component of the wall normal; the front
+and back of the airfoil nearly cancel, so a 2% pressure error can flip its sign. In run B it
+undershoots (mean −0.0058 against +0.0068). Potential flow gets most of the surface pressure
+right and integrates to zero drag by construction (d'Alembert), so the GNN now learns only what
+viscosity changes.
+
+**What changed**
+
+- `src/afrans/panel.py` (new): a Hess-Smith panel method (constant-strength sources on every
+  panel, one shared vortex strength, Kutta condition at the sharp trailing edge), with the
+  potential-flow Cp anywhere in the field. `order_polyline` turns AirfRANS's unordered outline
+  segments into the clockwise order the method needs; the module docstring walks through the
+  equations.
+- `graph_dataset.inviscid_cp`: potential-flow Cp at every mesh point, about 15 to 20 s per sim
+  (1e3 panels x 1.8e5 points), cached with the graphs like the wall shear.
+- `graph_dataset.panel_inputs`, `--panel-pressure`: every node gets the potential-flow Cp as an
+  8th input, and the pressure target becomes p − p_inv in the same normalised units. The run
+  name gains `_pp`.
+- `evaluate_gnn.py` and `inference.predict_case(outline=...)` add p_inv back, so every reported
+  number is about the full pressure.
+
+**Checked**
+
+- Potential-flow physics (`tests/test_panel.py`): zero lift for a symmetric airfoil at 0°;
+  |Cd| < 1e-3 at −4° to 14°, halving with twice the panels; lift slope 2π(1 + 0.77 t) within
+  3%; NACA 2412 Cl(0°) = 0.256; far field matches a point vortex of circulation Cl/2.
+- On two AirfRANS cases: inviscid Cl 8% and 15% above the CFD pressure lift (0.808 vs 0.750,
+  1.405 vs 1.222), as expected without a boundary layer. Within 0.001 chord of the wall, the
+  potential-flow pressure is off the CFD by an RMS of 0.20 and 0.41 in Cp, against a signal of
+  1.6; beyond 0.1 chord, by 0.01 and 0.03.
+- A 3-epoch CPU smoke run on 2 real sims with `--panel-pressure --wall-shear-weight 1
+  --hidden-channels 64` went through caching, training, checkpointing and `evaluate_gnn.py`.
+
+**Pilot** (Mac, run B's settings plus the panel pressure):
+
+```bash
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 1 --hidden-channels 64 --panel-pressure --tag long300 \
+    --graph-cache data/graph_cache
+python scripts/evaluate_gnn.py --limit 40 \
+    --checkpoint data/checkpoints/gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_long300.pt \
+    --out forces/results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_long300.json
+```
+
+The first epoch adds the panel solution to each cached graph (about 1.5 h for 333 sims, once);
+after that an epoch costs the same as run B. The evaluation runs the panel method too (~20 s
+per sim, ~13 min for 40).
+
+| on the 40 val sims, against run B | next |
+|---|---|
+| Cd_p mean within ±0.002 of the CFD (0.0068), Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09 | full-data 3-seed run (Colab, ask first) |
+| pressure drag better but Cd MAE ≥ 0.010 | look at which cases fail (likely high angle, separated) before step 4 |
+| pressure drag no better, or Cl clearly worse | stop: the correction is not easier to learn than the pressure |
