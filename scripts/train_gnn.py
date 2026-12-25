@@ -46,6 +46,9 @@ def main():
     p.add_argument("--wall-shear-weight", type=float,
                    help="> 0 adds a wall-shear output, loss + w * MSE(shear on the surface); try 1. "
                         "Friction drag then comes from it (docs/drag-field-model.md)")
+    p.add_argument("--panel-pressure", action="store_true",
+                   help="give every node the potential-flow Cp of a panel method and learn the pressure "
+                        "as a correction to it (docs/drag-field-model.md); ~15 s per sim once, cached")
     p.add_argument("--device", default="cpu",
                    help="cpu (default, as the published runs), cuda on Colab, or auto")
     p.add_argument("--graph-cache", metavar="DIR",
@@ -74,7 +77,7 @@ def main():
     }
 
     train_cfg = TrainConfig(**{k: v for k, v in overrides.items() if v is not None},
-                            model="gnn", device=args.device, tag=tag)
+                            model="gnn", device=args.device, tag=tag, panel_pressure=args.panel_pressure)
     torch.manual_seed(train_cfg.seed)
 
     norm =Normaliser()
@@ -90,11 +93,11 @@ def main():
     if args.graph_cache:
         g = f"knn{train_cfg.k_neighbors}" if train_cfg.graph == "knn" else train_cfg.graph
         cache = Path(args.graph_cache) / g   # graphs don't depend on the model, only on these
-    ws = train_cfg.wall_shear_weight > 0
+    extras = {"wall_shear": train_cfg.wall_shear_weight > 0, "panel": train_cfg.panel_pressure}
     train_ds = AirfRANSGraphDataset(train_names, norm, k=train_cfg.k_neighbors,
-                                    graph=train_cfg.graph, cache_dir=cache, wall_shear=ws)
+                                    graph=train_cfg.graph, cache_dir=cache, **extras)
     val_ds = AirfRANSGraphDataset(val_names, norm, k=train_cfg.k_neighbors,
-                                  graph=train_cfg.graph, cache_dir=cache, wall_shear=ws)
+                                  graph=train_cfg.graph, cache_dir=cache, **extras)
     print(f"train {len(train_ds)} sims, val {len(val_ds)} sims, graph={train_cfg.graph}")
 
     train_loader = DataLoader(train_ds, batch_size=train_cfg.batch_size, shuffle=True, num_workers = train_cfg.num_workers)

@@ -98,7 +98,21 @@ def wall_shear_target(s):
     return (s.wallshearstress(reference=True) / (q * CF_SCALE)).astype(np.float32)
 
 
-def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False):
+def inviscid_cp(s):
+    """
+    af.Simulation -> (N,) float32 potential-flow pressure coefficient at every
+    mesh point, from a panel method on the airfoil's own outline
+    (afrans.panel). ~15 s per simulation (1e3 panels x 1.8e5 points), so it
+    is computed once and kept in the graph cache.
+    """
+    from afrans.panel import order_polyline, solve
+
+    segments = np.asarray(s.airfoil.lines).reshape(-1, 3)[:, 1:]   # VTK lines: [2, a, b] per segment
+    outline = s.airfoil_position[order_polyline(s.airfoil_position, segments)]
+    return solve(outline, float(s.angle_of_attack)).cp(s.position).astype(np.float32)
+
+
+def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=False):
     """
     One simulation -> one PyG Data object, fully in normalised space.
 
@@ -106,6 +120,10 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False):
     (no edge_attr such as relative position or distance).
 
     wall_shear: also attach data.wss, the wall-shear target (wall_shear_target).
+    panel: also attach data.cp_inv (N, 1), the potential-flow Cp, and
+    data.p_inv (N, 1), the same as kinematic pressure (0.5 U^2 Cp). x and y
+    are left as they are; panel_inputs() turns them into the model's inputs
+    and the pressure-correction target, so one cache serves both kinds of run.
     """
     import airfrans as af  # only needed with the raw dataset, not for serving
 
@@ -137,6 +155,38 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False):
     )
     if wall_shear:
         data.wss = torch.from_numpy(wall_shear_target(s))
+    if panel:
+        cp = inviscid_cp(s).reshape(-1, 1)
+        data.cp_inv = torch.from_numpy(cp)
+        data.p_inv = torch.from_numpy((0.5 * float(s.inlet_velocity) ** 2 * cp).astype(np.float32))
+    return data
+
+
+PRESSURE = 2   # pressure's column in the targets (vx, vy, p, nu_t)
+
+
+def panel_inputs(data, normaliser):
+    """
+    A graph built with panel=True -> the same graph as a panel-pressure model
+    sees it:
+
+    - x gains one column, the potential-flow Cp (already dimensionless and
+      O(1), so not normalised further). Every node then knows what the
+      inviscid flow would do there, including far from the airfoil where
+      the k-NN receptive field cannot reach the shape.
+    - the pressure target becomes the correction p - p_inv, in the same
+      normalised units as before: (p - p_inv - mean) / std
+      = y_p - p_inv / std. The large inviscid part, and with it most of the
+      front/back cancellation that makes pressure drag so fragile, is then
+      exact, and the GNN learns the viscous part (boundary-layer
+      displacement, wake, separation).
+
+    To get a pressure back: normaliser.inverse_target(out)[:, PRESSURE] + p_inv.
+    """
+    data = data.clone()
+    data.x = torch.cat([data.x, data.cp_inv], dim=1)
+    data.y = data.y.clone()
+    data.y[:, PRESSURE] -= data.p_inv[:, 0] / float(normaliser.target_std[PRESSURE])
     return data
 
 def surface_feature_stats(names, normaliser, max_sims=50):
@@ -168,17 +218,23 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     normaliser and graph settings it was built with, so its folder name
     should encode them (train_gnn.py does).
 
-    wall_shear: graphs carry data.wss (the wall-shear target). A cached graph
-    built without it is rebuilt once and saved again with it, so one cache
-    folder serves runs with and without the shear output.
+    wall_shear: graphs carry data.wss (the wall-shear target).
+    panel: graphs carry the potential-flow pressure and are returned through
+    panel_inputs (extra input column, pressure-correction target).
+    A cached graph missing an extra that is asked for is rebuilt once and
+    saved again with everything it had plus the new extra, so one cache
+    folder serves every kind of run.
     """
 
-    def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None, wall_shear=False):
+    def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None, wall_shear=False,
+                 panel=False):
         self.names = names
         self.normaliser = normaliser
         self.k = k
         self.graph = graph
         self.wall_shear = wall_shear
+        self.panel = panel
+        self.extras = (["wss"] if wall_shear else []) + (["cp_inv", "p_inv"] if panel else [])
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -187,26 +243,28 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
         return len(self.names)
 
     def __getitem__(self, i):
+        data = self._load(i)
+        return panel_inputs(data, self.normaliser) if self.panel else data
+
+    def _load(self, i):
         def build():
             return build_graph(self.names[i], self.normaliser, self.k, self.graph,
-                               wall_shear=self.wall_shear)
+                               wall_shear=self.wall_shear, panel=self.panel)
 
         if self.cache_dir is None:
             return build()
         path = self.cache_dir / f"{self.names[i]}.pt"
-        if path.exists():
-            d = torch.load(path, weights_only=True)
-            if not self.wall_shear or "wss" in d:
-                data = Data(x=d["x"], edge_index=d["edge_index"].long(), y=d["y"],
-                            pos=d["pos"], surface=d["surface"])
-                if self.wall_shear:
-                    data.wss = d["wss"]
-                return data
+        old = torch.load(path, weights_only=True) if path.exists() else {}
+        if old and all(e in old for e in self.extras):
+            data = Data(x=old["x"], edge_index=old["edge_index"].long(), y=old["y"],
+                        pos=old["pos"], surface=old["surface"])
+            for e in self.extras:
+                data[e] = old[e]
+            return data
         data = build()
-        saved = {"x": data.x, "edge_index": data.edge_index.int(), "y": data.y,
+        saved = {**old, "x": data.x, "edge_index": data.edge_index.int(), "y": data.y,
                  "pos": data.pos, "surface": data.surface}
-        if self.wall_shear:
-            saved["wss"] = data.wss
+        saved.update({e: data[e] for e in self.extras})   # keep extras other runs added
         tmp = path.with_suffix(".tmp")  # atomic: a killed run never leaves half a file
         torch.save(saved, tmp)
         tmp.replace(path)

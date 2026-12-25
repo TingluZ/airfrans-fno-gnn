@@ -70,3 +70,29 @@ def test_global_context_model_serves_from_arrays(tmp_path):
     explicit = predict_case(*args, surface=case["surface"])
     np.testing.assert_allclose(implicit, explicit)
     assert np.isfinite(implicit).all()
+
+
+def test_panel_model_gets_the_cp_column_and_its_pressure_back():
+    """predict() with cp_inv: one extra input column, and 0.5 U^2 cp_inv added to pressure"""
+    import numpy as np
+    import torch
+
+    from afrans.graph_dataset import knn_edges
+    from afrans.inference import predict
+    from afrans.models.gnn import GNN
+    from afrans.normalise import Normaliser
+
+    torch.manual_seed(0)
+    norm = Normaliser()
+    norm.fit_from_stats(np.zeros(7), np.ones(7), np.zeros(4), np.ones(4))
+    rng = np.random.default_rng(0)
+    feats = rng.normal(size=(30, 7))
+    feats[:, 2:4] = [30.0, 40.0]                     # inlet velocity: U = 50
+    cp = rng.normal(size=30)
+    ei = knn_edges(feats[:, :2], k=4)
+    model = GNN(8, 2, n_features=8).eval()
+    out = predict(model, norm, feats, ei, cp_inv=cp)
+    with torch.no_grad():
+        raw = model(torch.from_numpy(np.c_[feats, cp].astype(np.float32)), ei).numpy()
+    np.testing.assert_allclose(out[:, 2], raw[:, 2] + 0.5 * 50.0 ** 2 * cp, rtol=1e-5)
+    np.testing.assert_allclose(out[:, [0, 1, 3]], raw[:, [0, 1, 3]], rtol=1e-6)
