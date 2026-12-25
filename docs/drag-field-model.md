@@ -77,6 +77,43 @@ shear output): Cd_v MAE 0.0051, 2 of 40 negative Cd_v, Cd MAE 0.023, Cl MAE 0.09
 
 Pressure drag is untouched by this step, so total Cd will still be off: that is step 3.
 
+## Pilot result (25 December 2026)
+
+T's Mac run, seed 42, 300 train sims, 50 epochs, the same 40 val sims as the run without the
+shear output. Reference points on these 40 sims: predicting the training mean of Cd_v scores
+0.00055 (the table's 0.0005 was the test-set figure), and the step 1 quadratic model 0.00019.
+
+| | Cd_v MAE | negative Cd_v | Cl MAE | Cd MAE | surface pressure | pressure, all points | wall speed / U |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| without shear output | 0.0051 | 2/40 | 0.097 | 0.023 | 18.1% | 57.5% | 0.035 |
+| with shear output (`ws1`) | 0.00060 | 0/40 | 0.209 | 0.030 | 21.3% | 70.8% | 0.063 |
+
+Mean Cd split with the shear output, predicted vs CFD: pressure 0.0163 vs 0.0068, viscous
+0.0067 vs 0.0069. Friction from the velocity gradient on the same model: Cd_v MAE 0.0215.
+
+- **Friction drag is fixed in kind.** Error down 8x, no sign flips, the mean right. But
+  0.00060 is no better than predicting the mean (0.00055): the output has the level of Cd_v
+  but not yet its variation between cases.
+- **The fields paid for it.** Every field got worse (surface nu_t 3.3% to 6.8%, vx 5.7% to
+  10.0%), Cl MAE doubled and pressure drag now overshoots. With 32 hidden channels the four
+  shared layers have to serve the shear too.
+- **Verdict:** the "Cl clearly worse" row of the table: no 3-seed run on this setting.
+
+### Next: two Mac runs in parallel
+
+One isolates the loss weight, one the capacity:
+
+```bash
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 0.1 --tag long300 --graph-cache data/graph_cache
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 1 --hidden-channels 64 --tag long300 --graph-cache data/graph_cache
+```
+
+Evaluate each with `evaluate_gnn.py --limit 40` as above (run names `..._sw1_ws0.1_long300`
+and `gnn_h64_..._sw1_ws1_long300`). Keep a setting if Cl MAE is back to about 0.10 and
+Cd_v MAE is below 0.00055 with no negative Cd_v.
+
 ## Not done yet
 
 - aero-lab-agent: its NumPy port would need the 2 extra output channels and
