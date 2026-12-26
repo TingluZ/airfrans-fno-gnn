@@ -67,9 +67,9 @@ def test_graph_cache_builds_once_and_round_trips(tmp_path, monkeypatch):
         assert torch.equal(first[key], second[key])
 
 
-def test_wall_shear_rebuilds_a_cache_entry_made_without_it(tmp_path, monkeypatch):
+def test_wall_shear_adds_to_a_cache_entry_made_without_it(tmp_path, monkeypatch):
     """One cache folder serves runs with and without the shear output: a graph
-    cached without data.wss is rebuilt once for a shear run, then read back."""
+    cached without data.wss gains it once (the graph is not rebuilt), then is read back."""
     import torch
     from torch_geometric.data import Data
 
@@ -86,14 +86,22 @@ def test_wall_shear_rebuilds_a_cache_entry_made_without_it(tmp_path, monkeypatch
             d.wss = torch.randn(5, 2)
         return d
 
+    extras = []
+
+    def fake_extras(name, wall_shear=False, panel=False, drag=False):
+        extras.append((wall_shear, panel, drag))
+        return {"wss": torch.randn(5, 2)}
+
     monkeypatch.setattr(gd, "build_graph", fake_build)
+    monkeypatch.setattr(gd, "load_extras", fake_extras)
     cache = tmp_path / "knn8"
     gd.AirfRANSGraphDataset(["sim_a"], None, cache_dir=cache)[0]           # plain run fills the cache
     ds = gd.AirfRANSGraphDataset(["sim_a"], None, cache_dir=cache, wall_shear=True)
     first, second = ds[0], ds[0]
     plain_again = gd.AirfRANSGraphDataset(["sim_a"], None, cache_dir=cache)[0]
 
-    assert calls == [False, True]          # rebuilt once with the shear, then read from disk
+    assert calls == [False]                        # the graph is built once
+    assert extras == [(True, False, False)]        # only the shear is added, once
     assert torch.equal(first.wss, second.wss)
     assert "wss" not in plain_again        # a plain run does not see it
 
@@ -145,12 +153,21 @@ def test_cache_keeps_earlier_extras_when_adding_new_ones(tmp_path, monkeypatch):
             d.wss = torch.ones(6, 2)
         return d
 
+    extras = []
+
+    def fake_extras(name, wall_shear=False, panel=False, drag=False):
+        extras.append((wall_shear, panel, drag))
+        d = _graph_with_panel()
+        return {"cp_inv": d.cp_inv, "p_inv": d.p_inv}
+
     monkeypatch.setattr(gd, "build_graph", fake_build)
+    monkeypatch.setattr(gd, "load_extras", fake_extras)
     cache = tmp_path / "knn8"
     gd.AirfRANSGraphDataset(["a"], _Norm(), cache_dir=cache, wall_shear=True)[0]
     gd.AirfRANSGraphDataset(["a"], _Norm(), cache_dir=cache, panel=True)[0]
     both = gd.AirfRANSGraphDataset(["a"], _Norm(), cache_dir=cache, wall_shear=True, panel=True)[0]
-    assert calls == [(True, False), (False, True)]        # the third run reads the file
+    assert calls == [(True, False)]                       # built once, by the shear run
+    assert extras == [(False, True, False)]               # the panel run adds only its extras
     assert torch.equal(both.wss, torch.ones(6, 2)) and both.x.shape == (6, 8)
 
 
