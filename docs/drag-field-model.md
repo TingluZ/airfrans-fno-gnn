@@ -201,3 +201,58 @@ per sim, ~13 min for 40).
 | Cd_p mean within ±0.002 of the CFD (0.0068), Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09 | full-data 3-seed run (Colab, ask first) |
 | pressure drag better but Cd MAE ≥ 0.010 | look at which cases fail (likely high angle, separated) before step 4 |
 | pressure drag no better, or Cl clearly worse | stop: the correction is not easier to learn than the pressure |
+
+### Panel-pressure pilot result (26 December 2026)
+
+T's Mac run, `--hidden-channels 64 --wall-shear-weight 1 --panel-pressure`, same 40 val sims
+(`results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_long300.json`):
+
+| | Cd_v MAE | Cl MAE | Cd MAE | negative Cd | Cd_p mean (CFD 0.0068) | pressure, all points / surface |
+|---|---:|---:|---:|---:|---:|---:|
+| run B (no panel) | 0.00077 | 0.078 | 0.019 | 14/40 | −0.0058 | 58.1% / 17.7% |
+| panel pressure | **0.00042** | 0.085 | 0.011 | 7/40 | −0.0031 | **24.7% / 8.8%** |
+
+The pressure field error more than halved, and friction drag now beats predicting the mean
+(0.00055). Total drag still fails the bar, and the errors are not spread evenly. Split by
+inflow speed:
+
+| inflow | sims | Cd MAE | negative Cd | Cl MAE | Cd_p bias |
+|---|---:|---:|---:|---:|---:|
+| below 45 m/s | 8 | 0.029 | 6 | 0.181 | −0.029 |
+| 45 m/s and above | 32 | 0.0064 | 1 | 0.061 | −0.005 |
+
+Run B has the same pattern (Cd MAE 0.048 below 45 m/s). The pressure-drag error correlates
+with 1/U² (0.65). The cause is the target scaling, not the physics: kinematic pressure grows
+with U², and one global normaliser for all cases means a 35 m/s case's pressures are ~6x smaller
+than an 85 m/s case's, so it weighs (35/85)⁴ ≈ 3% as much in the squared error. Its Cd, which
+divides by its own 0.5 U², then shows that neglected error ~6x enlarged. 22% of training cases
+are below 45 m/s, so they are not rare, only down-weighted.
+
+## Freestream units
+
+`--freestream-units` rescales every case's targets to what they would be at the reference
+inflow `U_REF` = 60 m/s (velocity and nu_t x U_REF/U, pressure x (U_REF/U)²) before the usual
+normaliser (`graph_dataset.freestream_scale`). Two cases with the same Cp field then have the
+same pressure target whatever their speed. Evaluation and inference divide by the same factors
+to get physical units back; the shear output was already in skin-friction units. The run name
+gains `_fu`. Tested: a slow and a fast case with the same flow shape get identical targets, the
+round trip is exact, and a 3-epoch CPU smoke run with all flags went through training and
+`evaluate_gnn.py`.
+
+**Pilot** (the panel-pressure run plus `--freestream-units`; the graph cache already holds the
+panel solution, so no extra first-epoch cost):
+
+```bash
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 1 --hidden-channels 64 --panel-pressure --freestream-units \
+    --tag long300 --graph-cache data/graph_cache
+python scripts/evaluate_gnn.py --limit 40 \
+    --checkpoint data/checkpoints/gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_long300.pt \
+    --out forces/results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_long300.json
+```
+
+| on the 40 val sims | next |
+|---|---|
+| Cd MAE below 45 m/s close to the faster cases (≤ 0.010), overall Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09, faster cases no worse | full-data 3-seed run (Colab, ask first) |
+| slow cases better but a bias in Cd_p remains at all speeds (−0.005 above 45 m/s now) | step 4, the Cd loss, aimed at that bias |
+| slow cases no better | the cause is physical (lower Re, more separation), not the scaling: weight them or add data |

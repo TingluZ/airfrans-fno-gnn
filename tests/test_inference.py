@@ -96,3 +96,24 @@ def test_panel_model_gets_the_cp_column_and_its_pressure_back():
         raw = model(torch.from_numpy(np.c_[feats, cp].astype(np.float32)), ei).numpy()
     np.testing.assert_allclose(out[:, 2], raw[:, 2] + 0.5 * 50.0 ** 2 * cp, rtol=1e-5)
     np.testing.assert_allclose(out[:, [0, 1, 3]], raw[:, [0, 1, 3]], rtol=1e-6)
+
+
+def test_freestream_model_output_is_rescaled_to_the_case_speed():
+    import numpy as np
+    import torch
+
+    from afrans.graph_dataset import knn_edges, speed_factors
+    from afrans.inference import predict
+    from afrans.models.gnn import GNN
+    from afrans.normalise import Normaliser
+
+    torch.manual_seed(0)
+    norm = Normaliser()
+    norm.fit_from_stats(np.zeros(7), np.ones(7), np.zeros(4), np.ones(4))
+    feats = np.random.default_rng(0).normal(size=(30, 7))
+    feats[:, 2:4] = [24.0, 32.0]                     # U = 40
+    ei = knn_edges(feats[:, :2], k=4)
+    model = GNN(8, 2).eval()
+    plain = predict(model, norm, feats, ei)
+    scaled = predict(model, norm, feats, ei, freestream=True)
+    np.testing.assert_allclose(scaled, plain / speed_factors(40.0), rtol=1e-6)

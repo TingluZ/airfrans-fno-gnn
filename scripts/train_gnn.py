@@ -49,6 +49,9 @@ def main():
     p.add_argument("--panel-pressure", action="store_true",
                    help="give every node the potential-flow Cp of a panel method and learn the pressure "
                         "as a correction to it (docs/drag-field-model.md); ~15 s per sim once, cached")
+    p.add_argument("--freestream-units", action="store_true",
+                   help="rescale every case's targets to the same inflow speed (velocity by U, pressure "
+                        "by U^2) so slow and fast cases weigh the same in the loss")
     p.add_argument("--device", default="cpu",
                    help="cpu (default, as the published runs), cuda on Colab, or auto")
     p.add_argument("--graph-cache", metavar="DIR",
@@ -77,7 +80,8 @@ def main():
     }
 
     train_cfg = TrainConfig(**{k: v for k, v in overrides.items() if v is not None},
-                            model="gnn", device=args.device, tag=tag, panel_pressure=args.panel_pressure)
+                            model="gnn", device=args.device, tag=tag, panel_pressure=args.panel_pressure,
+                            freestream_units=args.freestream_units)
     torch.manual_seed(train_cfg.seed)
 
     norm =Normaliser()
@@ -93,7 +97,8 @@ def main():
     if args.graph_cache:
         g = f"knn{train_cfg.k_neighbors}" if train_cfg.graph == "knn" else train_cfg.graph
         cache = Path(args.graph_cache) / g   # graphs don't depend on the model, only on these
-    extras = {"wall_shear": train_cfg.wall_shear_weight > 0, "panel": train_cfg.panel_pressure}
+    extras = {"wall_shear": train_cfg.wall_shear_weight > 0, "panel": train_cfg.panel_pressure,
+              "freestream": train_cfg.freestream_units}
     train_ds = AirfRANSGraphDataset(train_names, norm, k=train_cfg.k_neighbors,
                                     graph=train_cfg.graph, cache_dir=cache, **extras)
     val_ds = AirfRANSGraphDataset(val_names, norm, k=train_cfg.k_neighbors,
