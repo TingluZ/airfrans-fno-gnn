@@ -77,6 +77,45 @@ def viscous_coefficients(sim, wss_surface):
     return float((np.cos(a) * fx + np.sin(a) * fy) / q), float((-np.sin(a) * fx + np.cos(a) * fy) / q)
 
 
+def drag_weights(sim):
+    """
+    af.Simulation -> (N, 2) float32 per-node weights that make drag a plain
+    weighted sum over the surface nodes (zero elsewhere):
+
+        Cd = sum_i  w_p[i] * p_i  +  w_v[i] * (tau_i . d)
+
+    p kinematic pressure, tau kinematic wall shear, d the inflow direction.
+    This is AirfRANS's force_coefficient written out: each airfoil segment
+    takes the mean of its two end points, times its length (and, for
+    pressure, its normal), summed and projected on d, over 0.5 U^2. A
+    point's weight is half of each of its two segments. Note AirfRANS's
+    segment normal is the mean of the two points' normals, not the segment's
+    own (the difference is ~4% of Cd_p); the same is used here, so fed the
+    CFD fields this gives exactly its Cd (tests/test_forces.py).
+
+    Being linear in p and tau, the sum is differentiable through the model's
+    outputs, which is what the Cd loss needs (engine.DragTerm).
+    """
+    from airfrans.reorganize import reorganize
+
+    foil = sim.airfoil
+    segs = np.asarray(foil.lines).reshape(-1, 3)[:, 1:]
+    point_n = np.asarray(foil.point_data["Normals"])[:, :2]
+    seg_n = 0.5 * (point_n[segs[:, 0]] + point_n[segs[:, 1]])
+    length = np.asarray(foil.cell_data["Length"])
+    wp = np.zeros((foil.n_points, 2))
+    wv = np.zeros(foil.n_points)
+    for end in (0, 1):
+        np.add.at(wp, segs[:, end], 0.5 * seg_n * length[:, None])
+        np.add.at(wv, segs[:, end], 0.5 * length)
+    a = float(sim.angle_of_attack)
+    q = 0.5 * float(sim.inlet_velocity) ** 2
+    w_airfoil = np.c_[wp @ np.array([np.cos(a), np.sin(a)]), wv] / q
+    out = np.zeros((len(sim.position), 2), dtype=np.float32)
+    out[sim.surface] = reorganize(sim.airfoil_position, sim.position[sim.surface], w_airfoil)
+    return out
+
+
 def with_shear_head(f_pred, cd_v, cl_v):
     """
     Force dict from force_coefficients -> the same with the viscous part taken

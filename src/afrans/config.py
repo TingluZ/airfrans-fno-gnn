@@ -48,6 +48,10 @@ N_SHEAR = 2
 # so all cases weigh the same in the loss. ~ the training mean inflow (61.5 m/s).
 U_REF = 60.0
 
+# Scale of the Cd loss term (TrainConfig.cd_weight): the loss is w * ((Cd_pred - Cd_true) / CD_SCALE)^2,
+# so an error of one drag count x 100 (0.01, ~ the mean Cd) costs w.
+CD_SCALE = 0.01
+
 
 @dataclass(frozen=True)
 class GridConfig:
@@ -138,6 +142,8 @@ class TrainConfig:
     wall_shear_weight: float = 0.0    # GNN only: > 0 adds a wall-shear output and its surface loss
     panel_pressure: bool = False      # GNN only: potential-flow Cp as input, pressure learned as a correction
     freestream_units: bool = False    # GNN only: targets rescaled to the inflow speed U_REF (see config.U_REF)
+    cd_weight: float = 0.0            # GNN only: > 0 adds w * ((Cd_pred - Cd_true) / CD_SCALE)^2 to the loss
+    cd_start: int = 10                # GNN only: first epoch with the Cd term (fields learn first)
     tag: str = ""                      # e.g. "smoke" -- throwaway/debug runs, folded into run_name
 
     def run_name(self, grid_cfg=None):
@@ -153,9 +159,10 @@ class TrainConfig:
         ws_tag = "" if self.wall_shear_weight == 0 else f"_ws{self.wall_shear_weight:g}"
         pp_tag = "_pp" if self.panel_pressure else ""
         fu_tag = "_fu" if self.freestream_units else ""
+        cd_tag = "" if self.cd_weight == 0 else f"_cd{self.cd_weight:g}"
         g = f"k{self.k_neighbors}" if self.graph == "knn" else self.graph
         return (f"{self.model}_h{self.hidden_channels}_l{self.n_layers}_{g}{gc_tag}_lr{self.lr:g}"
-                f"_s{self.seed}{ns_tag}{sw_tag}{ws_tag}{pp_tag}{fu_tag}{extra}")
+                f"_s{self.seed}{ns_tag}{sw_tag}{ws_tag}{pp_tag}{fu_tag}{cd_tag}{extra}")
 
     def to_dict(self):
         return asdict(self)

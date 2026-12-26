@@ -112,7 +112,7 @@ def inviscid_cp(s):
     return solve(outline, float(s.angle_of_attack)).cp(s.position).astype(np.float32)
 
 
-def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=False):
+def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=False, drag=False):
     """
     One simulation -> one PyG Data object, fully in normalised space.
 
@@ -124,6 +124,8 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=Fals
     data.p_inv (N, 1), the same as kinematic pressure (0.5 U^2 Cp). x and y
     are left as they are; panel_inputs() turns them into the model's inputs
     and the pressure-correction target, so one cache serves both kinds of run.
+    drag: also attach data.cd_w (N, 2), the per-node drag weights
+    (afrans.forces.drag_weights) the Cd loss integrates with.
     """
     import airfrans as af  # only needed with the raw dataset, not for serving
 
@@ -159,6 +161,10 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=Fals
         cp = inviscid_cp(s).reshape(-1, 1)
         data.cp_inv = torch.from_numpy(cp)
         data.p_inv = torch.from_numpy((0.5 * float(s.inlet_velocity) ** 2 * cp).astype(np.float32))
+    if drag:
+        from afrans.forces import drag_weights
+
+        data.cd_w = torch.from_numpy(drag_weights(s))
     return data
 
 
@@ -263,13 +269,14 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     panel_inputs (extra input column, pressure-correction target).
     freestream: targets rescaled to the reference inflow (freestream_scale);
     nothing extra is cached, it is a transformation of what is.
+    drag: graphs carry data.cd_w, the drag weights for the Cd loss.
     A cached graph missing an extra that is asked for is rebuilt once and
     saved again with everything it had plus the new extra, so one cache
     folder serves every kind of run.
     """
 
     def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None, wall_shear=False,
-                 panel=False, freestream=False):
+                 panel=False, freestream=False, drag=False):
         self.names = names
         self.normaliser = normaliser
         self.k = k
@@ -277,7 +284,9 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
         self.wall_shear = wall_shear
         self.panel = panel
         self.freestream = freestream
-        self.extras = (["wss"] if wall_shear else []) + (["cp_inv", "p_inv"] if panel else [])
+        self.drag = drag
+        self.extras = ((["wss"] if wall_shear else []) + (["cp_inv", "p_inv"] if panel else [])
+                       + (["cd_w"] if drag else []))
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -296,7 +305,7 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     def _load(self, i):
         def build():
             return build_graph(self.names[i], self.normaliser, self.k, self.graph,
-                               wall_shear=self.wall_shear, panel=self.panel)
+                               wall_shear=self.wall_shear, panel=self.panel, drag=self.drag)
 
         if self.cache_dir is None:
             return build()

@@ -149,3 +149,42 @@ def test_shear_head_trains():
         opt.step()
         losses.append(loss.item())
     assert losses[-1] < 0.8 * losses[0]
+
+
+def test_drag_term_per_graph_and_gradient_on_the_surface_only():
+    """Cd is summed per graph in a batch, and its gradient reaches only nodes with drag weight"""
+    import numpy as np
+
+    from afrans.engine import DragTerm
+    from afrans.normalise import Normaliser
+
+    norm = Normaliser()
+    norm.fit_from_stats(np.zeros(7), np.ones(7), np.zeros(4), np.ones(4))
+    graphs = []
+    for seed in (10, 11):
+        d = _sim(seed)
+        d.x[:, 2:4] = torch.tensor([40.0, 0.0])      # inflow along x, 40 m/s
+        d.wss = torch.randn(len(d.x), 2)
+        d.cd_w = torch.zeros(len(d.x), 2)
+        d.cd_w[d.surface] = torch.rand(int(d.surface.sum()), 2)
+        graphs.append(d)
+    batch = Batch.from_data_list(graphs)
+    out = batch.y.clone().requires_grad_(True)
+    shear = batch.wss.clone().requires_grad_(True)
+    drag = DragTerm(norm)
+    cd_pred, cd_true = drag(out, shear, batch)
+    assert cd_pred.shape == (2,)
+    for i, d in enumerate(graphs):   # each graph's own sum
+        alone, _ = drag(d.y, d.wss, d)
+        torch.testing.assert_close(cd_pred[i], alone[0])
+    torch.testing.assert_close(cd_pred, cd_true)
+    (cd_pred.sum() * 1.0).backward()
+    surf = batch.surface
+    assert (out.grad[~surf] == 0).all() and (out.grad[surf, 2] != 0).all()
+    assert (out.grad[:, [0, 1, 3]] == 0).all()        # only pressure enters drag
+
+
+def test_cd_loss_needs_the_shear_output():
+    d = _sim(12)
+    with pytest.raises(ValueError, match="DragTerm"):
+        gnn_step_loss(GNN(8, 2), d, cd_weight=1.0)
