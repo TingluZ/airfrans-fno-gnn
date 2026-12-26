@@ -3,8 +3,13 @@ Train/val loop and checkpointing for a single model + config pair
 """
 
 import time
+
 import torch
-from afrans.config import CKPT_DIR
+from torch_geometric.utils import scatter
+
+from afrans.config import CD_SCALE, CF_SCALE, CKPT_DIR, U_REF
+
+PRESSURE = 2   # pressure's column in the targets
 
 def resolve_device(train_cfg):
     if train_cfg.device != "auto":
@@ -77,19 +82,78 @@ def gnn_loss(out, batch, no_slip_weight=0.0, surface_weight=0.0, shear=None, wal
     return loss
 
 
+class DragTerm:
+    """
+    Cd of every graph in a batch, from the model's outputs and from the CFD,
+    differentiably: the loss term of step 4 (TrainConfig.cd_weight).
+
+    Drag is a weighted sum over surface nodes (forces.drag_weights, cached as
+    batch.cd_w): w_p * p + w_v * (tau . d). So the model's normalised
+    pressure output is turned back into kinematic pressure exactly as
+    evaluation does (undo the normaliser; undo the freestream rescaling;
+    add the potential-flow pressure back), the shear output into kinematic
+    shear, and both are summed per graph. Every step is linear, so the
+    gradient of the Cd error reaches every surface node's pressure and shear
+    in proportion to how much that node contributes to drag.
+
+    The CFD value goes through the same sum from the targets, so it is the
+    dataset's Cd and the comparison has no integration mismatch.
+    """
+
+    def __init__(self, normaliser, panel=False, freestream=False):
+        f64 = torch.float64
+        self.f_mean = torch.as_tensor(normaliser.feature_mean[2:4], dtype=f64)
+        self.f_std = torch.as_tensor(normaliser.feature_std[2:4], dtype=f64)
+        self.p_mean = float(normaliser.target_mean[PRESSURE])
+        self.p_std = float(normaliser.target_std[PRESSURE])
+        self.panel, self.freestream = panel, freestream
+
+    def _cd(self, p_norm, shear, batch):
+        dev = p_norm.device
+        inlet = batch.x[:, 2:4].double() * self.f_std.to(dev) + self.f_mean.to(dev)   # every node carries it
+        u = torch.linalg.vector_norm(inlet, dim=1)
+        d = inlet / u[:, None]
+        p = p_norm.double() * self.p_std + self.p_mean
+        if self.freestream:
+            p = p / (U_REF / u) ** 2
+        if self.panel:
+            p = p + batch.p_inv[:, 0].double()
+        tau = shear.double() * CF_SCALE * 0.5 * (u ** 2)[:, None]
+        w = batch.cd_w.double()
+        per_node = w[:, 0] * p + w[:, 1] * (tau * d).sum(1)
+        index = batch.batch if getattr(batch, "batch", None) is not None \
+            else torch.zeros(len(p), dtype=torch.long, device=dev)
+        return scatter(per_node, index, dim=0, reduce="sum")
+
+    def __call__(self, out, shear, batch):
+        """-> (Cd predicted, Cd CFD), one value per graph"""
+        return self._cd(out[:, PRESSURE], shear, batch), self._cd(batch.y[:, PRESSURE], batch.wss, batch)
+
+
 def gnn_forward(model, batch, return_shear=False):
     """one place that knows which batch fields the model takes"""
     return model(batch.x, batch.edge_index, surface=batch.surface, batch=batch.batch,
                  return_shear=return_shear)
 
 
-def gnn_step_loss(model, batch, no_slip_weight=0.0, surface_weight=0.0, wall_shear_weight=0.0):
-    """forward + loss for one batch, with the shear output when the loss uses it"""
+def gnn_step_loss(model, batch, no_slip_weight=0.0, surface_weight=0.0, wall_shear_weight=0.0,
+                  drag=None, cd_weight=0.0):
+    """
+    forward + loss for one batch, with the shear output when the loss uses it.
+    cd_weight > 0 (needs drag, a DragTerm, and the shear output) adds
+    cd_weight * mean(((Cd_pred - Cd_CFD) / CD_SCALE)^2) over the batch's graphs.
+    """
     if wall_shear_weight:
         out, shear = gnn_forward(model, batch, return_shear=True)
     else:
         out, shear = gnn_forward(model, batch), None
-    return gnn_loss(out, batch, no_slip_weight, surface_weight, shear, wall_shear_weight)
+    loss = gnn_loss(out, batch, no_slip_weight, surface_weight, shear, wall_shear_weight)
+    if cd_weight:
+        if drag is None or shear is None:
+            raise ValueError("cd_weight > 0 needs a DragTerm and the wall-shear output")
+        cd_pred, cd_true = drag(out, shear, batch)
+        loss = loss + cd_weight * (((cd_pred - cd_true) / CD_SCALE) ** 2).mean().float()
+    return loss
 
 
 def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
@@ -108,13 +172,14 @@ def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
     return total / n
 
 def train_one_epoch_gnn(model, loader, opt, device, grad_clip=0.0, no_slip_weight=0.0,
-                        surface_weight=0.0, wall_shear_weight=0.0):
+                        surface_weight=0.0, wall_shear_weight=0.0, drag=None, cd_weight=0.0):
     model.train()
     total, n = 0.0, 0
     for batch in loader:
         batch = batch.to(device)
         opt.zero_grad()
-        loss = gnn_step_loss(model, batch, no_slip_weight, surface_weight, wall_shear_weight)
+        loss = gnn_step_loss(model, batch, no_slip_weight, surface_weight, wall_shear_weight,
+                             drag, cd_weight)
         loss.backward()
         if grad_clip:
             clip_grad_norm_(model.parameters(), grad_clip)
@@ -137,7 +202,8 @@ def validate(model, loader, device, weight):
     return total / n
 
 @torch.no_grad()
-def validate_gnn(model, loader, device, surface_weight=0.0, wall_shear_weight=0.0):
+def validate_gnn(model, loader, device, surface_weight=0.0, wall_shear_weight=0.0, drag=None,
+                 cd_weight=0.0):
     """
     Same objective as training, without the no-slip penalty: with a
     surface weight, checkpoints are then picked on the surface too, not
@@ -149,7 +215,7 @@ def validate_gnn(model, loader, device, surface_weight=0.0, wall_shear_weight=0.
     for batch in loader:
         batch = batch.to(device)
         loss = gnn_step_loss(model, batch, surface_weight=surface_weight,
-                             wall_shear_weight=wall_shear_weight)
+                             wall_shear_weight=wall_shear_weight, drag=drag, cd_weight=cd_weight)
         total += loss.item() * batch.num_graphs
         n += batch.num_graphs
     return total/n
@@ -198,9 +264,10 @@ def fit(model, train_loader, val_loader, train_cfg, grid_cfg, weight, verbose=Tr
 
     return history, path
 
-def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True):
+def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None):
     """
     No grid_cfg and weight map, mirrors fit() structure otherwise.
+    drag: a DragTerm, needed when train_cfg.cd_weight > 0.
     """
     device = resolve_device(train_cfg)
     model.to(device)
@@ -215,11 +282,18 @@ def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True):
 
     for epoch in range(train_cfg.epochs):
         t0 = time.perf_counter()
+        # The Cd term starts at epoch cd_start: on an untrained model the drag error is
+        # large and noisy, and its gradient would fight the fields before they exist.
+        # The loss changes meaning when it starts, so the best checkpoint is picked
+        # afresh from then on (otherwise an earlier, lower-but-different loss would win).
+        cd_weight = train_cfg.cd_weight if epoch >= train_cfg.cd_start else 0.0
+        if train_cfg.cd_weight and epoch == train_cfg.cd_start:
+            best_val = float("inf")
         train_loss = train_one_epoch_gnn(model, train_loader, opt, device, train_cfg.grad_clip,
                                          train_cfg.no_slip_weight, train_cfg.surface_weight,
-                                         train_cfg.wall_shear_weight)
+                                         train_cfg.wall_shear_weight, drag, cd_weight)
         val_loss = validate_gnn(model, val_loader, device, train_cfg.surface_weight,
-                                train_cfg.wall_shear_weight)
+                                train_cfg.wall_shear_weight, drag, cd_weight)
         history["train"].append(train_loss)
         history["val"].append(val_loss)
 

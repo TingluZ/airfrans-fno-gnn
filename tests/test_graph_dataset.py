@@ -51,7 +51,7 @@ def test_graph_cache_builds_once_and_round_trips(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_build(name, normaliser, k, graph, wall_shear=False, panel=False):
+    def fake_build(name, normaliser, k, graph, wall_shear=False, panel=False, drag=False):
         calls.append(name)
         return Data(x=torch.randn(5, 7), edge_index=torch.tensor([[0, 1], [1, 0]]),
                     y=torch.randn(5, 4), pos=torch.randn(5, 2),
@@ -77,7 +77,7 @@ def test_wall_shear_rebuilds_a_cache_entry_made_without_it(tmp_path, monkeypatch
 
     calls = []
 
-    def fake_build(name, normaliser, k, graph, wall_shear=False, panel=False):
+    def fake_build(name, normaliser, k, graph, wall_shear=False, panel=False, drag=False):
         calls.append(wall_shear)
         d = Data(x=torch.randn(5, 7), edge_index=torch.tensor([[0, 1], [1, 0]]),
                  y=torch.randn(5, 4), pos=torch.randn(5, 2),
@@ -136,7 +136,7 @@ def test_cache_keeps_earlier_extras_when_adding_new_ones(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_build(name, normaliser, k, graph, wall_shear=False, panel=False):
+    def fake_build(name, normaliser, k, graph, wall_shear=False, panel=False, drag=False):
         calls.append((wall_shear, panel))
         d = _graph_with_panel()
         if not panel:

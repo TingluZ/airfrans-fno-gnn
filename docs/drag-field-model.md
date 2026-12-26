@@ -256,3 +256,75 @@ python scripts/evaluate_gnn.py --limit 40 \
 | Cd MAE below 45 m/s close to the faster cases (≤ 0.010), overall Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09, faster cases no worse | full-data 3-seed run (Colab, ask first) |
 | slow cases better but a bias in Cd_p remains at all speeds (−0.005 above 45 m/s now) | step 4, the Cd loss, aimed at that bias |
 | slow cases no better | the cause is physical (lower Re, more separation), not the scaling: weight them or add data |
+
+### Freestream-units pilot result (26 December 2026)
+
+Same 40 validation sims; results in
+`data/results/forces/results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_long300.json`.
+
+| run | Cl MAE | Cd MAE | negative Cd | Cd_v MAE | Cd_p mean, predicted vs CFD |
+|---|---:|---:|---:|---:|---:|
+| panel pressure | 0.085 | 0.0109 | 7/40 | 0.00042 | — |
+| + freestream units | **0.042** | **0.0061** | **1/40** | **0.00033** | 0.0093 vs 0.0068 |
+
+The speed problem is gone: Cd MAE 0.0059 below 45 m/s and 0.0062 above. Cd ranking is fair
+(Spearman 0.74). What is left is a bias in pressure drag, +0.0025 on average, that grows with
+thickness (correlation 0.57) and angle (+0.0066 at 10–16°); the worst cases are 16–20% thick at
+9–11°, about +0.011 too high. One outlier is a separated case (5% thick, −4.4°, CFD Cd 0.046,
+predicted ~0). This matches the second row of the table above: step 4 next, on the Mac.
+
+## Step 4: the Cd loss
+
+The fields can be right on average and still integrate to the wrong drag, because drag is a
+small difference of large pressure forces on the front and back of the airfoil; the field loss
+weighs every node's error equally, whatever its share of drag. `--cd-weight w` adds, per sim,
+
+    w * ((Cd_pred - Cd_CFD) / 0.01)^2
+
+so the model is also told the one number that the field must integrate to.
+
+**Drag as a weighted sum.** AirfRANS's `force_coefficient` is linear in the surface pressure
+and shear, so it can be written as per-node weights: Cd = Σ w_p·p + w_v·(τ·d), with d the
+inflow direction (`forces.drag_weights`). A segment takes the mean of its two end points; a
+point gets half of each neighbouring segment's length (times its normal, for pressure), over
+0.5 U². One detail matters: AirfRANS's segment normal is the *mean of its two point normals*
+(it rebuilds cell data from point data), not the segment's own normal; using the latter is 4%
+off in Cd_p. With that, the weights give AirfRANS's Cd_p and Cd_v to 1e-7 on real sims
+(`tests/test_forces.py`). The weights are cached in the graph (`cd_w`), so the first epoch adds
+them to the existing cache cheaply (no extra solver work).
+
+**In the loss** (`engine.DragTerm`): the pressure output is turned back into kinematic pressure
+exactly as evaluation does (undo the normaliser, undo the freestream rescaling, add the
+potential-flow pressure), the shear output into kinematic shear, and both are summed per graph
+with the weights. Every step is linear, so each surface node's pressure and shear get a gradient
+in proportion to its share of drag; nodes off the surface get none from this term. The CFD Cd
+goes through the same sum from the targets, so there is no integration mismatch. Needs the
+wall-shear output (friction drag comes from it).
+
+**Start epoch.** The term starts at epoch `--cd-start` (default 10): on an untrained model the
+drag error is large and noisy, and its gradient would fight the fields before they exist. The
+validation loss changes meaning when it starts, so the best checkpoint is chosen again from
+that epoch on. The run name gains `_cd{w}`.
+
+**Tested:** weights reproduce the dataset drag; the whole chain (graph with every extra →
+panel inputs → freestream scaling → `DragTerm`) gives the CFD Cd from the targets; Cd is summed
+per graph within a batch; only surface pressure (and shear) get a gradient; the flag refuses to
+run without the shear output. 3-epoch CPU smoke run on 2 sims through training and
+`evaluate_gnn.py`.
+
+**Pilot** (the freestream-units run plus the Cd loss; same cost, ~7 h on the Mac):
+
+```bash
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 1 --hidden-channels 64 --panel-pressure --freestream-units \
+    --cd-weight 1 --tag long300 --graph-cache data/graph_cache
+python scripts/evaluate_gnn.py --limit 40 \
+    --checkpoint data/checkpoints/gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_cd1_long300.pt \
+    --out forces/results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_cd1_long300.json
+```
+
+| on the 40 val sims | next |
+|---|---|
+| Cd_p bias within ±0.002, Cd MAE < 0.0061, Cl MAE and field errors no more than ~5% worse | full-data 3-seed run with the Cd loss (Colab, ask first) |
+| Cd better but the fields or Cl clearly worse | try `--cd-weight 0.3` |
+| Cd no better | drop the loss; the freestream-units model goes to the 3-seed run as it is |

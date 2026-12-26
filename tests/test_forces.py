@@ -135,3 +135,65 @@ def test_cfd_shear_reproduces_the_dataset_viscous_drag():
         cd_v, cl_v = viscous_coefficients(s, shear_from_output(target[s.surface], float(s.inlet_velocity)))
         (_, _, cd_v_ref), (_, _, cl_v_ref) = s.force_coefficient(reference=True)
         assert np.isclose(cd_v, cd_v_ref, rtol=1e-5) and np.isclose(cl_v, cl_v_ref, rtol=1e-4, atol=1e-7)
+
+
+def _real_sim_or_skip():
+    import os
+
+    import pytest
+
+    root = os.environ.get("AFRANS_TEST_DATA", DATA)
+    if not os.path.isdir(root):
+        pytest.skip("no raw AirfRANS simulations available")
+    names = sorted(n for n in os.listdir(root) if n.startswith("airFoil2D_"))
+    return root, names
+
+
+def test_drag_weights_reproduce_the_dataset_drag():
+    """Cd as a weighted sum over surface nodes equals AirfRANS's own Cd_p and Cd_v exactly"""
+    import airfrans as af
+
+    from afrans.forces import drag_weights
+
+    root, names = _real_sim_or_skip()
+    for name in names[:2]:
+        s = af.Simulation(root=root, name=name)
+        w = drag_weights(s).astype(np.float64)
+        a = float(s.angle_of_attack)
+        tau = s.wallshearstress(reference=True)
+        cd_p = (w[:, 0] * s.pressure[:, 0]).sum()
+        cd_v = (w[:, 1] * (tau @ [np.cos(a), np.sin(a)])).sum()
+        (_, cd_p_ref, cd_v_ref), _ = s.force_coefficient(reference=True)
+        assert (w[~s.surface] == 0).all()
+        assert np.isclose(cd_p, cd_p_ref, rtol=1e-4) and np.isclose(cd_v, cd_v_ref, rtol=1e-4)
+
+
+def test_drag_term_recovers_the_cfd_drag_through_every_target_transform(monkeypatch):
+    """
+    The whole chain the Cd loss relies on: a graph built with every extra,
+    through panel_inputs and freestream_scale, then DragTerm on its targets,
+    gives the dataset's Cd. So normalising, the panel correction and the
+    freestream rescaling are all undone correctly inside the loss.
+    """
+    from pathlib import Path
+
+    import airfrans as af
+    import torch
+
+    import afrans.graph_dataset as gd
+    from afrans.engine import DragTerm
+    from afrans.normalise import Normaliser
+
+    root, names = _real_sim_or_skip()
+    monkeypatch.setattr(gd, "DATA_ROOT", Path(root))
+    norm = Normaliser()
+    norm.fit_from_stats(np.array([0.5, 0.01, 61.5, 4.9, 0.23, 0.0, 0.0]),
+                        np.array([0.7, 0.34, 17.8, 6.2, 0.48, 0.04, 0.06]),
+                        np.array([42.5, 9.8, -450.0, 7.8e-4]), np.array([29.6, 30.8, 2937.0, 2.9e-3]))
+    name = names[0]
+    d = gd.build_graph(name, norm, wall_shear=True, panel=True, drag=True)
+    d = gd.freestream_scale(gd.panel_inputs(d, norm), norm)
+    cd_pred, cd_true = DragTerm(norm, panel=True, freestream=True)(d.y, d.wss, d)
+    (cd, _, _), _ = af.Simulation(root=root, name=name).force_coefficient(reference=True)
+    assert cd_true.shape == (1,) and np.isclose(float(cd_true[0]), cd, rtol=2e-3)
+    torch.testing.assert_close(cd_pred, cd_true)   # outputs equal to the targets: no error
