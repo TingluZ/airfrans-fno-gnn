@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from afrans.graph_dataset import edges_from_quads
@@ -151,3 +152,60 @@ def test_cache_keeps_earlier_extras_when_adding_new_ones(tmp_path, monkeypatch):
     both = gd.AirfRANSGraphDataset(["a"], _Norm(), cache_dir=cache, wall_shear=True, panel=True)[0]
     assert calls == [(True, False), (False, True)]        # the third run reads the file
     assert torch.equal(both.wss, torch.ones(6, 2)) and both.x.shape == (6, 8)
+
+
+def _norm_real_scale():
+    import numpy as np
+
+    from afrans.normalise import Normaliser
+
+    n = Normaliser()   # feature stats identity, so x[:, 2:4] is the inlet velocity in m/s
+    n.fit_from_stats(np.zeros(7), np.ones(7), np.array([42.0, 9.8, -450.0, 7.8e-4]),
+                     np.array([29.6, 30.8, 2937.0, 2.9e-3]))
+    return n
+
+
+def _case(u, aoa=0.1, n=8):
+    """a graph whose physical targets are one fixed nondimensional flow at inflow u"""
+    import numpy as np
+    import torch
+    from torch_geometric.data import Data
+
+    rng = np.random.default_rng(1)
+    shape = rng.normal(size=(n, 4))            # u/U, v/U, Cp, nu_t/U: the same for every speed
+    phys = shape * [u, u, 0.5 * u ** 2, 1e-5 * u]
+    x = rng.normal(size=(n, 7))
+    x[:, 2:4] = [u * np.cos(aoa), u * np.sin(aoa)]
+    norm = _norm_real_scale()
+    y = norm.transform_target(phys)
+    return Data(x=torch.tensor(x, dtype=torch.float32), y=torch.tensor(y, dtype=torch.float32),
+                edge_index=torch.tensor([[0, 1], [1, 0]]), pos=torch.zeros(n, 2),
+                surface=torch.zeros(n, dtype=torch.bool)), phys
+
+
+def test_freestream_scale_makes_similar_flows_at_different_speeds_identical():
+    """The point of freestream units: a slow and a fast case with the same Cp field
+    (same flow shape) get the same targets, so they weigh the same in the loss."""
+    import torch
+
+    from afrans.graph_dataset import freestream_scale
+
+    norm = _norm_real_scale()
+    slow, _ = _case(35.0)
+    fast, _ = _case(85.0)
+    assert not torch.allclose(slow.y, fast.y, atol=1e-3)
+    torch.testing.assert_close(freestream_scale(slow, norm).y, freestream_scale(fast, norm).y,
+                               atol=1e-4, rtol=1e-4)
+
+
+def test_freestream_scale_round_trip():
+    import numpy as np
+
+    from afrans.graph_dataset import freestream_scale, inflow_speed, speed_factors
+
+    norm = _norm_real_scale()
+    d, phys = _case(47.0)
+    s = freestream_scale(d, norm)
+    assert inflow_speed(s.x, norm) == pytest.approx(47.0, rel=1e-6)
+    back = norm.inverse_target(s.y.numpy().astype(np.float64)) / speed_factors(47.0)
+    np.testing.assert_allclose(back, phys, rtol=1e-4, atol=1e-6)

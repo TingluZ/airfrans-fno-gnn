@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from torch_geometric.data import Data
 from torch_geometric.utils import to_undirected
 
-from afrans.config import CF_SCALE, DATA_ROOT, FEATURES, POS, SURFACE, TARGETS
+from afrans.config import CF_SCALE, DATA_ROOT, FEATURES, POS, SURFACE, TARGETS, U_REF
 
 VTK_QUAD = 9
 
@@ -189,6 +189,46 @@ def panel_inputs(data, normaliser):
     data.y[:, PRESSURE] -= data.p_inv[:, 0] / float(normaliser.target_std[PRESSURE])
     return data
 
+
+def inflow_speed(x, normaliser):
+    """normalised node features of one graph -> its inflow speed U (m/s), from the inlet-velocity columns"""
+    inlet = x[0, 2:4].double() * torch.as_tensor(normaliser.feature_std[2:4]) \
+        + torch.as_tensor(normaliser.feature_mean[2:4])
+    return float(torch.linalg.vector_norm(inlet))
+
+
+def speed_factors(u_inf):
+    """
+    (4,) factors that turn one case's physical targets (vx, vy, p, nu_t) into
+    what they would be at the reference inflow U_REF: velocity and eddy
+    viscosity scale with U, kinematic pressure with U^2 (Cp is the same).
+    """
+    r = U_REF / float(u_inf)
+    return np.array([r, r, r * r, r])
+
+
+def freestream_scale(data, normaliser):
+    """
+    Graph -> the same graph with its targets rescaled to the reference inflow
+    (freestream_units). Why: kinematic pressure grows with U^2, so with one
+    global normaliser a 35 m/s case has pressures ~6x smaller than an 85 m/s
+    one and weighs (35/85)^4 ~ 3% as much in the squared error; its Cd, which
+    divides by its own 0.5 U^2, then comes out ~6x worse (the panel-pressure
+    pilot: Cd MAE 0.029 below 45 m/s, 0.006 above). Rescaled, two cases with
+    the same Cp field have the same pressure target, whatever their speed.
+
+    Works on the targets as they are (after panel_inputs, the pressure is
+    p - p_inv, which scales the same way). To get physical units back:
+    normaliser.inverse_target(out) / speed_factors(U).
+    """
+    data = data.clone()
+    f = torch.as_tensor(speed_factors(inflow_speed(data.x, normaliser)), dtype=torch.float64)
+    mean = torch.as_tensor(normaliser.target_mean)
+    std = torch.as_tensor(normaliser.target_std)
+    phys = data.y.double() * std + mean
+    data.y = ((phys * f - mean) / std).float()
+    return data
+
 def surface_feature_stats(names, normaliser, max_sims=50):
     """
     Mean and std of the normalised node features over surface points only,
@@ -221,19 +261,22 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     wall_shear: graphs carry data.wss (the wall-shear target).
     panel: graphs carry the potential-flow pressure and are returned through
     panel_inputs (extra input column, pressure-correction target).
+    freestream: targets rescaled to the reference inflow (freestream_scale);
+    nothing extra is cached, it is a transformation of what is.
     A cached graph missing an extra that is asked for is rebuilt once and
     saved again with everything it had plus the new extra, so one cache
     folder serves every kind of run.
     """
 
     def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None, wall_shear=False,
-                 panel=False):
+                 panel=False, freestream=False):
         self.names = names
         self.normaliser = normaliser
         self.k = k
         self.graph = graph
         self.wall_shear = wall_shear
         self.panel = panel
+        self.freestream = freestream
         self.extras = (["wss"] if wall_shear else []) + (["cp_inv", "p_inv"] if panel else [])
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
         if self.cache_dir is not None:
@@ -244,7 +287,11 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, i):
         data = self._load(i)
-        return panel_inputs(data, self.normaliser) if self.panel else data
+        if self.panel:
+            data = panel_inputs(data, self.normaliser)
+        if self.freestream:
+            data = freestream_scale(data, self.normaliser)
+        return data
 
     def _load(self, i):
         def build():

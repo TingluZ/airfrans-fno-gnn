@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from afrans.config import TrainConfig
-from afrans.graph_dataset import PRESSURE, knn_edges, node_features
+from afrans.graph_dataset import PRESSURE, knn_edges, node_features, speed_factors
 from afrans.models.gnn import build_gnn
 from afrans.normalise import Normaliser
 from afrans.panel import solve
@@ -33,7 +33,7 @@ def load_gnn(ckpt_path, normaliser_path):
 
 
 @torch.no_grad()
-def predict(model, normaliser, features, edge_index, surface=None, cp_inv=None):
+def predict(model, normaliser, features, edge_index, surface=None, cp_inv=None, freestream=False):
     """
     Raw (N, 7) node features + (2, E) edge_index -> (N, 4) targets in
     physical units (vx, vy in m/s, kinematic pressure in m^2/s^2, nu_t in m^2/s)
@@ -41,6 +41,8 @@ def predict(model, normaliser, features, edge_index, surface=None, cp_inv=None):
     surface: (N,) bool, needed by models with a global shape context
     cp_inv: (N,) potential-flow Cp at every node, needed by panel-pressure
     models (afrans.panel); its pressure 0.5 U^2 cp_inv is added back.
+    freestream: the model was trained with freestream_units; its outputs are
+    at the reference inflow and are rescaled to this case's.
     """
     features = np.asarray(features)
     x = normaliser.transform_feature(features).astype(np.float32)
@@ -49,8 +51,10 @@ def predict(model, normaliser, features, edge_index, surface=None, cp_inv=None):
     if surface is not None:
         surface = torch.from_numpy(np.asarray(surface, bool).reshape(-1))
     out = normaliser.inverse_target(model(torch.from_numpy(x), edge_index, surface=surface).numpy())
+    u_inf = float(np.hypot(*features[0, 2:4]))   # inlet velocity columns
+    if freestream:
+        out = out / speed_factors(u_inf)
     if cp_inv is not None:
-        u_inf = float(np.hypot(*features[0, 2:4]))   # inlet velocity columns
         out[:, PRESSURE] += 0.5 * u_inf ** 2 * np.asarray(cp_inv).reshape(-1)
     return out
 
@@ -82,4 +86,5 @@ def predict_case(model, cfg, normaliser, pos, sdf, normals, aoa, u_inf, edge_ind
             raise ValueError("this model learns pressure as a correction to a panel method: pass outline=")
         cp_inv = solve(np.asarray(outline, float), float(aoa)).cp(pos)
     features = node_features(pos, sdf, normals, aoa, u_inf)
-    return predict(model, normaliser, features, edge_index, surface, cp_inv)
+    return predict(model, normaliser, features, edge_index, surface, cp_inv,
+                   freestream=cfg.freestream_units)

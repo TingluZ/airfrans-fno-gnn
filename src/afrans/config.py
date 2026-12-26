@@ -42,6 +42,12 @@ TARGET_NAMES = COLS[TARGETS]
 CF_SCALE = 0.01
 N_SHEAR = 2
 
+# Reference inflow speed for freestream-scaled targets (TrainConfig.freestream_units):
+# every case's targets are rescaled to what they would be at this speed (velocity
+# x U_REF/U, pressure x (U_REF/U)^2, nu_t x U_REF/U) before the usual normaliser,
+# so all cases weigh the same in the loss. ~ the training mean inflow (61.5 m/s).
+U_REF = 60.0
+
 
 @dataclass(frozen=True)
 class GridConfig:
@@ -131,6 +137,7 @@ class TrainConfig:
     global_context: int = 0           # GNN only: width of the pooled airfoil-shape vector (0 = off)
     wall_shear_weight: float = 0.0    # GNN only: > 0 adds a wall-shear output and its surface loss
     panel_pressure: bool = False      # GNN only: potential-flow Cp as input, pressure learned as a correction
+    freestream_units: bool = False    # GNN only: targets rescaled to the inflow speed U_REF (see config.U_REF)
     tag: str = ""                      # e.g. "smoke" -- throwaway/debug runs, folded into run_name
 
     def run_name(self, grid_cfg=None):
@@ -145,9 +152,10 @@ class TrainConfig:
         gc_tag = "" if self.global_context == 0 else f"_gc{self.global_context}"
         ws_tag = "" if self.wall_shear_weight == 0 else f"_ws{self.wall_shear_weight:g}"
         pp_tag = "_pp" if self.panel_pressure else ""
+        fu_tag = "_fu" if self.freestream_units else ""
         g = f"k{self.k_neighbors}" if self.graph == "knn" else self.graph
         return (f"{self.model}_h{self.hidden_channels}_l{self.n_layers}_{g}{gc_tag}_lr{self.lr:g}"
-                f"_s{self.seed}{ns_tag}{sw_tag}{ws_tag}{pp_tag}{extra}")
+                f"_s{self.seed}{ns_tag}{sw_tag}{ws_tag}{pp_tag}{fu_tag}{extra}")
 
     def to_dict(self):
         return asdict(self)

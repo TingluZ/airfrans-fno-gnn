@@ -10,6 +10,9 @@ RMSE / training std (as before), and now also lift and drag: Cl and Cd
 integrated from the predicted fields with AirfRANS's own force code
 (afrans.forces), compared with the same integral of the CFD solution.
 
+A model trained with --freestream-units predicts targets rescaled to the
+reference inflow; they are converted back to this case's speed first.
+
 A model trained with --panel-pressure predicts p - p_inv (the potential-flow
 pressure of a panel method); it is added back before any metric, so every
 number here is about the full pressure.
@@ -42,7 +45,14 @@ from afrans.forces import (
     wall_slip,
     with_shear_head,
 )
-from afrans.graph_dataset import PRESSURE, build_graph, panel_inputs
+from afrans.graph_dataset import (
+    PRESSURE,
+    build_graph,
+    freestream_scale,
+    inflow_speed,
+    panel_inputs,
+    speed_factors,
+)
 from afrans.metrics import relative_l2, summarize
 from afrans.models.gnn import build_gnn
 from afrans.normalise import Normaliser
@@ -94,6 +104,8 @@ def main():
             raise SystemExit("ensemble members must all have, or all lack, the wall-shear output")
         if c.panel_pressure != cfg.panel_pressure:
             raise SystemExit("ensemble members must all use, or all skip, the panel pressure")
+        if c.freestream_units != cfg.freestream_units:
+            raise SystemExit("ensemble members must all use, or all skip, freestream units")
     shear_head = cfg.wall_shear_weight > 0
     panel = cfg.panel_pressure
 
@@ -115,6 +127,8 @@ def main():
                            wall_shear=shear_head, panel=panel)
         if panel:
             data = panel_inputs(data, norm)
+        if cfg.freestream_units:
+            data = freestream_scale(data, norm)
         data = data.to(device)
         with torch.no_grad():
             outs = [m(data.x, data.edge_index, surface=data.surface, return_shear=shear_head)
@@ -124,6 +138,9 @@ def main():
             shears = [s.cpu().numpy() for s in shears]
         preds = [norm.inverse_target(o.cpu().numpy()) for o in outs]
         true = norm.inverse_target(data.y.cpu().numpy())
+        if cfg.freestream_units:   # back from the reference inflow to this case's
+            f = speed_factors(inflow_speed(data.x.cpu(), norm))
+            preds, true = [y / f for y in preds], true / f
         if panel:   # the model and the target hold p - p_inv: add the potential-flow pressure back
             p_inv = data.p_inv.cpu().numpy()[:, 0]
             for y in [*preds, true]:
