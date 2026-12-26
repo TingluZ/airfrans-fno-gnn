@@ -155,17 +155,36 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=Fals
         pos = torch.from_numpy(pos.astype(np.float32)),
         surface = torch.from_numpy(sim[:, SURFACE] >0.5)
     )
+    for key, value in graph_extras(s, wall_shear, panel, drag).items():
+        data[key] = value
+    return data
+
+
+def load_extras(name, wall_shear=False, panel=False, drag=False):
+    """graph_extras for a simulation by name, read from the raw dataset"""
+    import airfrans as af
+
+    return graph_extras(af.Simulation(root=str(DATA_ROOT), name=name), wall_shear, panel, drag)
+
+
+def graph_extras(s, wall_shear=False, panel=False, drag=False):
+    """
+    af.Simulation -> {name: tensor} of the per-node extras build_graph attaches
+    (wss; cp_inv and p_inv; cd_w). Separate so a cached graph can gain only
+    the extras it lacks without redoing the rest (GraphDataset._load).
+    """
+    out = {}
     if wall_shear:
-        data.wss = torch.from_numpy(wall_shear_target(s))
+        out["wss"] = torch.from_numpy(wall_shear_target(s))
     if panel:
         cp = inviscid_cp(s).reshape(-1, 1)
-        data.cp_inv = torch.from_numpy(cp)
-        data.p_inv = torch.from_numpy((0.5 * float(s.inlet_velocity) ** 2 * cp).astype(np.float32))
+        out["cp_inv"] = torch.from_numpy(cp)
+        out["p_inv"] = torch.from_numpy((0.5 * float(s.inlet_velocity) ** 2 * cp).astype(np.float32))
     if drag:
         from afrans.forces import drag_weights
 
-        data.cd_w = torch.from_numpy(drag_weights(s))
-    return data
+        out["cd_w"] = torch.from_numpy(drag_weights(s))
+    return out
 
 
 PRESSURE = 2   # pressure's column in the targets (vx, vy, p, nu_t)
@@ -311,7 +330,18 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
             return build()
         path = self.cache_dir / f"{self.names[i]}.pt"
         old = torch.load(path, weights_only=True) if path.exists() else {}
-        if old and all(e in old for e in self.extras):
+        missing = [e for e in self.extras if e not in old]
+        if old and missing:
+            # The graph itself is cached: compute only the extras it lacks (e.g. the
+            # drag weights, ~1 s) rather than rebuilding the k-NN graph, the wall
+            # shear and the panel solution (~30 s or more a sim).
+            old.update(load_extras(self.names[i], wall_shear="wss" in missing,
+                                   panel="cp_inv" in missing or "p_inv" in missing,
+                                   drag="cd_w" in missing))
+            tmp = path.with_suffix(".tmp")
+            torch.save(old, tmp)
+            tmp.replace(path)
+        if old:
             data = Data(x=old["x"], edge_index=old["edge_index"].long(), y=old["y"],
                         pos=old["pos"], surface=old["surface"])
             for e in self.extras:
