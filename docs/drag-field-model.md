@@ -328,3 +328,50 @@ python scripts/evaluate_gnn.py --limit 40 \
 | Cd_p bias within ±0.002, Cd MAE < 0.0061, Cl MAE and field errors no more than ~5% worse | full-data 3-seed run with the Cd loss (Colab, ask first) |
 | Cd better but the fields or Cl clearly worse | try `--cd-weight 0.3` |
 | Cd no better | drop the loss; the freestream-units model goes to the 3-seed run as it is |
+
+### Cd-loss pilot result (27 December 2026)
+
+Same 40 validation sims; results in
+`data/results/forces/results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_cd1_long300.json`.
+
+| run | Cl MAE (bias) | Cd MAE (bias) | Cd Spearman | Cd_v MAE | surface p | all-point nu_t |
+|---|---:|---:|---:|---:|---:|---:|
+| freestream units | **0.042** (−0.016) | 0.0061 (+0.0024) | 0.74 | **0.00033** | **7.7%** | **39%** |
+| + `--cd-weight 1` | 0.077 (+0.034) | **0.0016** (−0.0013) | **0.93** | 0.00080 | 12.3% | 56% |
+
+Drag passes both bars (36/40 cases within 0.002, no negative Cd), but the third bar fails. Case by
+case, the Cl error grew on exactly the cases whose drag had been too high, thick sections (15–20%)
+at 9–14°: from about right to +0.14 to +0.30. The correlation of the change in Cl error with the
+true Cl is 0.59. The loss fixes one component of the pressure force, and the model satisfied it
+by turning that force rather than correcting it; at angle, turning it to cut drag adds lift.
+Separately, every field got worse, even nu_t, which drag never sees, so the term is also too
+strong for a model of this size. The separated outlier is still missed by 0.035 (12 loss units
+squared).
+
+### Lift term and two parallel pilots
+
+`--cl-weight w` adds `w * ((Cl_pred - Cl_CFD) / 0.1)^2` with the same machinery (`cl_w` lift
+weights, `DragTerm(lift=True)`; matches AirfRANS's Cl exactly; the cache gains `cl_w` in ~1 s a
+sim). With both, the loss constrains the whole surface force, not one component. Run name gains
+`_cl{w}`.
+
+Two runs at once on the Mac, same as runs A and B (each ~7 h; ~10 h side by side):
+
+```bash
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 1 --hidden-channels 64 --panel-pressure --freestream-units \
+    --cd-weight 0.3 --tag long300 --graph-cache data/graph_cache
+python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
+    --wall-shear-weight 1 --hidden-channels 64 --panel-pressure --freestream-units \
+    --cd-weight 0.3 --cl-weight 0.3 --tag long300 --graph-cache data/graph_cache
+```
+
+Only the second needs the lift weights; it adds them to each cached graph during its first
+epoch, and the write is atomic, so the two runs can share the cache. Evaluate each with `--limit 40` as before
+(checkpoints `..._pp_fu_cd0.3_long300` and `..._pp_fu_cd0.3_cl0.3_long300`).
+
+| on the 40 val sims | next |
+|---|---|
+| a run with Cd MAE ≤ 0.003, Cl MAE ≤ 0.045, surface p ≤ 8.5% | that run's settings go to the 3-seed full run (Colab, ask first) |
+| only the Cl term helps Cl | keep both terms; tune their weights |
+| neither keeps Cl and fields | the freestream-units model goes forward as it is, with the scalar baseline for Cd |

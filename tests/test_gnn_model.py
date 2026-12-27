@@ -188,3 +188,26 @@ def test_cd_loss_needs_the_shear_output():
     d = _sim(12)
     with pytest.raises(ValueError, match="DragTerm"):
         gnn_step_loss(GNN(8, 2), d, cd_weight=1.0)
+
+
+def test_lift_term_uses_the_lift_weights_and_direction():
+    """with the inflow along x, lift is the y component: only shear_y enters the friction part"""
+    import numpy as np
+
+    from afrans.engine import DragTerm
+    from afrans.normalise import Normaliser
+
+    norm = Normaliser()
+    norm.fit_from_stats(np.zeros(7), np.ones(7), np.zeros(4), np.ones(4))
+    d = _sim(13)
+    d.x[:, 2:4] = torch.tensor([40.0, 0.0])
+    d.wss = torch.randn(len(d.x), 2)
+    d.cd_w = torch.zeros(len(d.x), 2)
+    d.cl_w = torch.zeros(len(d.x), 2)
+    d.cl_w[d.surface] = torch.rand(int(d.surface.sum()), 2)
+    shear = d.wss.clone().requires_grad_(True)
+    cl, _ = DragTerm(norm, lift=True)(d.y, shear, d)
+    cl.sum().backward()
+    assert (shear.grad[:, 0] == 0).all() and (shear.grad[d.surface, 1] != 0).all()
+    with pytest.raises(ValueError, match="lift"):
+        gnn_step_loss(GNN(8, 2), d, cl_weight=1.0)

@@ -77,7 +77,7 @@ def viscous_coefficients(sim, wss_surface):
     return float((np.cos(a) * fx + np.sin(a) * fy) / q), float((-np.sin(a) * fx + np.cos(a) * fy) / q)
 
 
-def drag_weights(sim):
+def drag_weights(sim, lift=False):
     """
     af.Simulation -> (N, 2) float32 per-node weights that make drag a plain
     weighted sum over the surface nodes (zero elsewhere):
@@ -95,6 +95,9 @@ def drag_weights(sim):
 
     Being linear in p and tau, the sum is differentiable through the model's
     outputs, which is what the Cd loss needs (engine.DragTerm).
+
+    lift=True gives the same for Cl: d is then AirfRANS's lift direction,
+    (-sin a, cos a), the inflow direction turned 90 degrees anticlockwise.
     """
     from airfrans.reorganize import reorganize
 
@@ -110,7 +113,8 @@ def drag_weights(sim):
         np.add.at(wv, segs[:, end], 0.5 * length)
     a = float(sim.angle_of_attack)
     q = 0.5 * float(sim.inlet_velocity) ** 2
-    w_airfoil = np.c_[wp @ np.array([np.cos(a), np.sin(a)]), wv] / q
+    d = np.array([-np.sin(a), np.cos(a)]) if lift else np.array([np.cos(a), np.sin(a)])
+    w_airfoil = np.c_[wp @ d, wv] / q
     out = np.zeros((len(sim.position), 2), dtype=np.float32)
     out[sim.surface] = reorganize(sim.airfoil_position, sim.position[sim.surface], w_airfoil)
     return out

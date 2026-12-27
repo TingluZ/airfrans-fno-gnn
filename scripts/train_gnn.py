@@ -55,8 +55,11 @@ def main():
     p.add_argument("--cd-weight", type=float,
                    help="> 0 adds w * ((Cd_pred - Cd_CFD) / 0.01)^2 per sim to the loss; needs "
                         "--wall-shear-weight (friction drag comes from the shear output); try 1")
+    p.add_argument("--cl-weight", type=float,
+                   help="> 0 adds w * ((Cl_pred - Cl_CFD) / 0.1)^2 per sim to the loss; needs "
+                        "--wall-shear-weight. With --cd-weight it pins the whole surface force")
     p.add_argument("--cd-start", type=int,
-                   help="first epoch with the Cd term (default 10: the fields learn first)")
+                   help="first epoch with the Cd/Cl terms (default 10: the fields learn first)")
     p.add_argument("--device", default="cpu",
                    help="cpu (default, as the published runs), cuda on Colab, or auto")
     p.add_argument("--graph-cache", metavar="DIR",
@@ -83,6 +86,7 @@ def main():
         "global_context": args.global_context,
         "wall_shear_weight": args.wall_shear_weight,
         "cd_weight": args.cd_weight,
+        "cl_weight": args.cl_weight,
         "cd_start": args.cd_start,
     }
 
@@ -90,8 +94,8 @@ def main():
                             model="gnn", device=args.device, tag=tag, panel_pressure=args.panel_pressure,
                             freestream_units=args.freestream_units)
     torch.manual_seed(train_cfg.seed)
-    if train_cfg.cd_weight and not train_cfg.wall_shear_weight:
-        p.error("--cd-weight needs --wall-shear-weight: friction drag comes from the shear output")
+    if (train_cfg.cd_weight or train_cfg.cl_weight) and not train_cfg.wall_shear_weight:
+        p.error("--cd-weight/--cl-weight need --wall-shear-weight: friction comes from the shear output")
 
     norm =Normaliser()
     norm.load(CACHE_DIR / "normaliser.npz")
@@ -107,7 +111,8 @@ def main():
         g = f"knn{train_cfg.k_neighbors}" if train_cfg.graph == "knn" else train_cfg.graph
         cache = Path(args.graph_cache) / g   # graphs don't depend on the model, only on these
     extras = {"wall_shear": train_cfg.wall_shear_weight > 0, "panel": train_cfg.panel_pressure,
-              "freestream": train_cfg.freestream_units, "drag": train_cfg.cd_weight > 0}
+              "freestream": train_cfg.freestream_units, "drag": train_cfg.cd_weight > 0,
+              "lift": train_cfg.cl_weight > 0}
     train_ds = AirfRANSGraphDataset(train_names, norm, k=train_cfg.k_neighbors,
                                     graph=train_cfg.graph, cache_dir=cache, **extras)
     val_ds = AirfRANSGraphDataset(val_names, norm, k=train_cfg.k_neighbors,
@@ -127,7 +132,9 @@ def main():
 
     drag = (DragTerm(norm, panel=train_cfg.panel_pressure, freestream=train_cfg.freestream_units)
             if train_cfg.cd_weight else None)
-    history, ckpt_path = fit_gnn(model, train_loader, val_loader, train_cfg, drag=drag)
+    lift = (DragTerm(norm, panel=train_cfg.panel_pressure, freestream=train_cfg.freestream_units,
+                     lift=True) if train_cfg.cl_weight else None)
+    history, ckpt_path = fit_gnn(model, train_loader, val_loader, train_cfg, drag=drag, lift=lift)
 
     history_path = ckpt_path.with_suffix(".json")
     history_path.write_text(json.dumps(history, indent=2))
