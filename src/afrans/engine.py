@@ -7,7 +7,7 @@ import time
 import torch
 from torch_geometric.utils import scatter
 
-from afrans.config import CD_SCALE, CF_SCALE, CKPT_DIR, U_REF
+from afrans.config import CD_SCALE, CF_SCALE, CKPT_DIR, CL_SCALE, U_REF
 
 PRESSURE = 2   # pressure's column in the targets
 
@@ -98,35 +98,42 @@ class DragTerm:
 
     The CFD value goes through the same sum from the targets, so it is the
     dataset's Cd and the comparison has no integration mismatch.
+
+    lift=True gives Cl instead, from batch.cl_w and the lift direction (the
+    inflow direction turned 90 degrees anticlockwise). With drag alone the
+    model can lower Cd by turning the surface force rather than correcting
+    it, which shows up as lift error; constraining both pins the force.
     """
 
-    def __init__(self, normaliser, panel=False, freestream=False):
+    def __init__(self, normaliser, panel=False, freestream=False, lift=False):
         f64 = torch.float64
         self.f_mean = torch.as_tensor(normaliser.feature_mean[2:4], dtype=f64)
         self.f_std = torch.as_tensor(normaliser.feature_std[2:4], dtype=f64)
         self.p_mean = float(normaliser.target_mean[PRESSURE])
         self.p_std = float(normaliser.target_std[PRESSURE])
-        self.panel, self.freestream = panel, freestream
+        self.panel, self.freestream, self.lift = panel, freestream, lift
 
     def _cd(self, p_norm, shear, batch):
         dev = p_norm.device
         inlet = batch.x[:, 2:4].double() * self.f_std.to(dev) + self.f_mean.to(dev)   # every node carries it
         u = torch.linalg.vector_norm(inlet, dim=1)
         d = inlet / u[:, None]
+        if self.lift:
+            d = torch.stack([-d[:, 1], d[:, 0]], dim=1)
         p = p_norm.double() * self.p_std + self.p_mean
         if self.freestream:
             p = p / (U_REF / u) ** 2
         if self.panel:
             p = p + batch.p_inv[:, 0].double()
         tau = shear.double() * CF_SCALE * 0.5 * (u ** 2)[:, None]
-        w = batch.cd_w.double()
+        w = (batch.cl_w if self.lift else batch.cd_w).double()
         per_node = w[:, 0] * p + w[:, 1] * (tau * d).sum(1)
         index = batch.batch if getattr(batch, "batch", None) is not None \
             else torch.zeros(len(p), dtype=torch.long, device=dev)
         return scatter(per_node, index, dim=0, reduce="sum")
 
     def __call__(self, out, shear, batch):
-        """-> (Cd predicted, Cd CFD), one value per graph"""
+        """-> (Cd predicted, Cd CFD), one value per graph (Cl with lift=True)"""
         return self._cd(out[:, PRESSURE], shear, batch), self._cd(batch.y[:, PRESSURE], batch.wss, batch)
 
 
@@ -137,11 +144,12 @@ def gnn_forward(model, batch, return_shear=False):
 
 
 def gnn_step_loss(model, batch, no_slip_weight=0.0, surface_weight=0.0, wall_shear_weight=0.0,
-                  drag=None, cd_weight=0.0):
+                  drag=None, cd_weight=0.0, lift=None, cl_weight=0.0):
     """
     forward + loss for one batch, with the shear output when the loss uses it.
     cd_weight > 0 (needs drag, a DragTerm, and the shear output) adds
-    cd_weight * mean(((Cd_pred - Cd_CFD) / CD_SCALE)^2) over the batch's graphs.
+    cd_weight * mean(((Cd_pred - Cd_CFD) / CD_SCALE)^2) over the batch's graphs;
+    cl_weight > 0 (needs lift, a DragTerm with lift=True) the same for Cl / CL_SCALE.
     """
     if wall_shear_weight:
         out, shear = gnn_forward(model, batch, return_shear=True)
@@ -153,6 +161,11 @@ def gnn_step_loss(model, batch, no_slip_weight=0.0, surface_weight=0.0, wall_she
             raise ValueError("cd_weight > 0 needs a DragTerm and the wall-shear output")
         cd_pred, cd_true = drag(out, shear, batch)
         loss = loss + cd_weight * (((cd_pred - cd_true) / CD_SCALE) ** 2).mean().float()
+    if cl_weight:
+        if lift is None or shear is None:
+            raise ValueError("cl_weight > 0 needs a lift DragTerm and the wall-shear output")
+        cl_pred, cl_true = lift(out, shear, batch)
+        loss = loss + cl_weight * (((cl_pred - cl_true) / CL_SCALE) ** 2).mean().float()
     return loss
 
 
@@ -172,14 +185,15 @@ def train_one_epoch(model, loader, opt, device, weight, grad_clip=0.0):
     return total / n
 
 def train_one_epoch_gnn(model, loader, opt, device, grad_clip=0.0, no_slip_weight=0.0,
-                        surface_weight=0.0, wall_shear_weight=0.0, drag=None, cd_weight=0.0):
+                        surface_weight=0.0, wall_shear_weight=0.0, drag=None, cd_weight=0.0,
+                        lift=None, cl_weight=0.0):
     model.train()
     total, n = 0.0, 0
     for batch in loader:
         batch = batch.to(device)
         opt.zero_grad()
         loss = gnn_step_loss(model, batch, no_slip_weight, surface_weight, wall_shear_weight,
-                             drag, cd_weight)
+                             drag, cd_weight, lift, cl_weight)
         loss.backward()
         if grad_clip:
             clip_grad_norm_(model.parameters(), grad_clip)
@@ -203,7 +217,7 @@ def validate(model, loader, device, weight):
 
 @torch.no_grad()
 def validate_gnn(model, loader, device, surface_weight=0.0, wall_shear_weight=0.0, drag=None,
-                 cd_weight=0.0):
+                 cd_weight=0.0, lift=None, cl_weight=0.0):
     """
     Same objective as training, without the no-slip penalty: with a
     surface weight, checkpoints are then picked on the surface too, not
@@ -215,7 +229,8 @@ def validate_gnn(model, loader, device, surface_weight=0.0, wall_shear_weight=0.
     for batch in loader:
         batch = batch.to(device)
         loss = gnn_step_loss(model, batch, surface_weight=surface_weight,
-                             wall_shear_weight=wall_shear_weight, drag=drag, cd_weight=cd_weight)
+                             wall_shear_weight=wall_shear_weight, drag=drag, cd_weight=cd_weight,
+                             lift=lift, cl_weight=cl_weight)
         total += loss.item() * batch.num_graphs
         n += batch.num_graphs
     return total/n
@@ -264,10 +279,11 @@ def fit(model, train_loader, val_loader, train_cfg, grid_cfg, weight, verbose=Tr
 
     return history, path
 
-def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None):
+def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None, lift=None):
     """
     No grid_cfg and weight map, mirrors fit() structure otherwise.
-    drag: a DragTerm, needed when train_cfg.cd_weight > 0.
+    drag: a DragTerm, needed when train_cfg.cd_weight > 0; lift: one with
+    lift=True, needed when train_cfg.cl_weight > 0.
     """
     device = resolve_device(train_cfg)
     model.to(device)
@@ -286,14 +302,17 @@ def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None)
         # large and noisy, and its gradient would fight the fields before they exist.
         # The loss changes meaning when it starts, so the best checkpoint is picked
         # afresh from then on (otherwise an earlier, lower-but-different loss would win).
-        cd_weight = train_cfg.cd_weight if epoch >= train_cfg.cd_start else 0.0
-        if train_cfg.cd_weight and epoch == train_cfg.cd_start:
+        on = epoch >= train_cfg.cd_start
+        cd_weight = train_cfg.cd_weight if on else 0.0
+        cl_weight = train_cfg.cl_weight if on else 0.0
+        if (train_cfg.cd_weight or train_cfg.cl_weight) and epoch == train_cfg.cd_start:
             best_val = float("inf")
         train_loss = train_one_epoch_gnn(model, train_loader, opt, device, train_cfg.grad_clip,
                                          train_cfg.no_slip_weight, train_cfg.surface_weight,
-                                         train_cfg.wall_shear_weight, drag, cd_weight)
+                                         train_cfg.wall_shear_weight, drag, cd_weight,
+                                         lift, cl_weight)
         val_loss = validate_gnn(model, val_loader, device, train_cfg.surface_weight,
-                                train_cfg.wall_shear_weight, drag, cd_weight)
+                                train_cfg.wall_shear_weight, drag, cd_weight, lift, cl_weight)
         history["train"].append(train_loss)
         history["val"].append(val_loss)
 

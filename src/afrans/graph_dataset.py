@@ -112,7 +112,8 @@ def inviscid_cp(s):
     return solve(outline, float(s.angle_of_attack)).cp(s.position).astype(np.float32)
 
 
-def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=False, drag=False):
+def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=False, drag=False,
+                lift=False):
     """
     One simulation -> one PyG Data object, fully in normalised space.
 
@@ -126,6 +127,7 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=Fals
     and the pressure-correction target, so one cache serves both kinds of run.
     drag: also attach data.cd_w (N, 2), the per-node drag weights
     (afrans.forces.drag_weights) the Cd loss integrates with.
+    lift: also attach data.cl_w (N, 2), the same for lift (the Cl loss).
     """
     import airfrans as af  # only needed with the raw dataset, not for serving
 
@@ -155,19 +157,20 @@ def build_graph(name, normaliser, k=8, graph="knn", wall_shear=False, panel=Fals
         pos = torch.from_numpy(pos.astype(np.float32)),
         surface = torch.from_numpy(sim[:, SURFACE] >0.5)
     )
-    for key, value in graph_extras(s, wall_shear, panel, drag).items():
+    for key, value in graph_extras(s, wall_shear, panel, drag, lift).items():
         data[key] = value
     return data
 
 
-def load_extras(name, wall_shear=False, panel=False, drag=False):
+def load_extras(name, wall_shear=False, panel=False, drag=False, lift=False):
     """graph_extras for a simulation by name, read from the raw dataset"""
     import airfrans as af
 
-    return graph_extras(af.Simulation(root=str(DATA_ROOT), name=name), wall_shear, panel, drag)
+    return graph_extras(af.Simulation(root=str(DATA_ROOT), name=name), wall_shear, panel, drag,
+                        lift)
 
 
-def graph_extras(s, wall_shear=False, panel=False, drag=False):
+def graph_extras(s, wall_shear=False, panel=False, drag=False, lift=False):
     """
     af.Simulation -> {name: tensor} of the per-node extras build_graph attaches
     (wss; cp_inv and p_inv; cd_w). Separate so a cached graph can gain only
@@ -184,6 +187,10 @@ def graph_extras(s, wall_shear=False, panel=False, drag=False):
         from afrans.forces import drag_weights
 
         out["cd_w"] = torch.from_numpy(drag_weights(s))
+    if lift:
+        from afrans.forces import drag_weights
+
+        out["cl_w"] = torch.from_numpy(drag_weights(s, lift=True))
     return out
 
 
@@ -289,13 +296,14 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     freestream: targets rescaled to the reference inflow (freestream_scale);
     nothing extra is cached, it is a transformation of what is.
     drag: graphs carry data.cd_w, the drag weights for the Cd loss.
+    lift: graphs carry data.cl_w, the lift weights for the Cl loss.
     A cached graph missing an extra that is asked for is rebuilt once and
     saved again with everything it had plus the new extra, so one cache
     folder serves every kind of run.
     """
 
     def __init__(self, names, normaliser, k=8, graph="knn", cache_dir=None, wall_shear=False,
-                 panel=False, freestream=False, drag=False):
+                 panel=False, freestream=False, drag=False, lift=False):
         self.names = names
         self.normaliser = normaliser
         self.k = k
@@ -303,9 +311,9 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
         self.wall_shear = wall_shear
         self.panel = panel
         self.freestream = freestream
-        self.drag = drag
+        self.drag, self.lift = drag, lift
         self.extras = ((["wss"] if wall_shear else []) + (["cp_inv", "p_inv"] if panel else [])
-                       + (["cd_w"] if drag else []))
+                       + (["cd_w"] if drag else []) + (["cl_w"] if lift else []))
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -324,7 +332,8 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
     def _load(self, i):
         def build():
             return build_graph(self.names[i], self.normaliser, self.k, self.graph,
-                               wall_shear=self.wall_shear, panel=self.panel, drag=self.drag)
+                               wall_shear=self.wall_shear, panel=self.panel, drag=self.drag,
+                               lift=self.lift)
 
         if self.cache_dir is None:
             return build()
@@ -337,7 +346,7 @@ class AirfRANSGraphDataset(torch.utils.data.Dataset):
             # shear and the panel solution (~30 s or more a sim).
             old.update(load_extras(self.names[i], wall_shear="wss" in missing,
                                    panel="cp_inv" in missing or "p_inv" in missing,
-                                   drag="cd_w" in missing))
+                                   drag="cd_w" in missing, lift="cl_w" in missing))
             tmp = path.with_suffix(".tmp")
             torch.save(old, tmp)
             tmp.replace(path)

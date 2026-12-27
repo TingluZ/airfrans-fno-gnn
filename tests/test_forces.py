@@ -166,6 +166,11 @@ def test_drag_weights_reproduce_the_dataset_drag():
         (_, cd_p_ref, cd_v_ref), _ = s.force_coefficient(reference=True)
         assert (w[~s.surface] == 0).all()
         assert np.isclose(cd_p, cd_p_ref, rtol=1e-4) and np.isclose(cd_v, cd_v_ref, rtol=1e-4)
+        wl = drag_weights(s, lift=True).astype(np.float64)
+        cl_p = (wl[:, 0] * s.pressure[:, 0]).sum()
+        cl_v = (wl[:, 1] * (tau @ [-np.sin(a), np.cos(a)])).sum()
+        _, (_, cl_p_ref, cl_v_ref) = s.force_coefficient(reference=True)
+        assert np.isclose(cl_p, cl_p_ref, rtol=1e-4) and np.isclose(cl_v, cl_v_ref, rtol=1e-3)
 
 
 def test_drag_term_recovers_the_cfd_drag_through_every_target_transform(monkeypatch):
@@ -191,9 +196,12 @@ def test_drag_term_recovers_the_cfd_drag_through_every_target_transform(monkeypa
                         np.array([0.7, 0.34, 17.8, 6.2, 0.48, 0.04, 0.06]),
                         np.array([42.5, 9.8, -450.0, 7.8e-4]), np.array([29.6, 30.8, 2937.0, 2.9e-3]))
     name = names[0]
-    d = gd.build_graph(name, norm, wall_shear=True, panel=True, drag=True)
+    d = gd.build_graph(name, norm, wall_shear=True, panel=True, drag=True, lift=True)
     d = gd.freestream_scale(gd.panel_inputs(d, norm), norm)
     cd_pred, cd_true = DragTerm(norm, panel=True, freestream=True)(d.y, d.wss, d)
-    (cd, _, _), _ = af.Simulation(root=root, name=name).force_coefficient(reference=True)
+    cl_pred, cl_true = DragTerm(norm, panel=True, freestream=True, lift=True)(d.y, d.wss, d)
+    (cd, _, _), (cl, _, _) = af.Simulation(root=root, name=name).force_coefficient(reference=True)
     assert cd_true.shape == (1,) and np.isclose(float(cd_true[0]), cd, rtol=2e-3)
+    assert np.isclose(float(cl_true[0]), cl, rtol=2e-3)
     torch.testing.assert_close(cd_pred, cd_true)   # outputs equal to the targets: no error
+    torch.testing.assert_close(cl_pred, cl_true)
