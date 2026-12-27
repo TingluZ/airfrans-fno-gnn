@@ -161,7 +161,15 @@ def main():
             shear = np.mean(shears, axis=0) if shear_head else None
             f_pred, f_true = sim_forces(sim, pred, surf, shear)
             row = {"name": name, **f_pred, **{f"{k}_true": v for k, v in f_true.items()},
-                   "wall_slip": wall_slip(pred, surf, u_inf)}
+                   "wall_slip": wall_slip(pred, surf, u_inf),
+                   # this sim's field errors, so a mean can be traced to the cases behind it
+                   "u_inf": u_inf,
+                   "all_err": [float(e) for e in all_errs[-1]],
+                   "surface_err": [float(e) for e in surf_errs[-1]],
+                   # the surface metric above is in kinematic pressure, so it grows with U^2;
+                   # this one is in Cp, the same for a slow and a fast case
+                   "surface_cp_rmse": float(np.sqrt(np.mean(
+                       (pred[surf, PRESSURE] - true[surf, PRESSURE]) ** 2)) / (0.5 * u_inf ** 2))}
             if shear_head:   # skin-friction error, in cf units (CF_SCALE * shear output)
                 wss_true = data.wss.cpu().numpy()[surf]
                 row["cf_mae"] = float(np.abs(shear[surf] - wss_true).mean() * CF_SCALE)
@@ -198,6 +206,14 @@ def main():
               f"{np.mean([r['cd_p_true'] for r in force_rows]):.4f}, viscous "
               f"{np.mean([r['cd_v'] for r in force_rows]):.4f} vs "
               f"{np.mean([r['cd_v_true'] for r in force_rows]):.4f}")
+        cp_err = np.array([r["surface_cp_rmse"] for r in force_rows])
+        fs["surface_cp_rmse_mean"], fs["surface_cp_rmse_median"] = float(cp_err.mean()), float(np.median(cp_err))
+        p_err = np.array([r["surface_err"][PRESSURE] for r in force_rows])
+        worst = np.argsort(p_err)[::-1][:3]
+        print(f"surface Cp RMSE: mean {cp_err.mean():.4f}, median {np.median(cp_err):.4f}; "
+              "largest surface pressure errors: "
+              + ", ".join(f"{p_err[j]:.0%} (U {force_rows[j]['u_inf']:.0f}, Cp RMSE {cp_err[j]:.3f})"
+                          for j in worst))
         if shear_head:
             fs["cf_mae"] = float(np.mean([r["cf_mae"] for r in force_rows]))
             fs["cd_v_negative"] = int(sum(r["cd_v"] < 0 for r in force_rows))
