@@ -411,3 +411,12 @@ full run, accepting the surface Cp miss at high angle for the lift and drag gain
 [colab_train_forces_v3.ipynb](../colab_train_forces_v3.ipynb). Its first epoch builds every graph
 with the panel method (~15–20 s a sim on CPU), so seed 42 starts slowly; seeds 43 and 44 read the
 cache.
+
+**Resuming (28 December).** Colab sessions without Pro+ stop at 12 h, and the first seed takes
+~9 h (6 h of it building the 800 graphs, ~27 s each on Colab's CPU). `train_gnn.py --resume`
+continues a cut-off run: every epoch saves the run's state to `<run>.last.pt` beside the best
+checkpoint (model, optimiser, history, best val loss, RNG), and the settings must match except
+device, workers and epoch count, so a Colab run can be finished on the Mac. Seed 44 is cheapest on
+the Mac: a new Colab session would download the data and rebuild every graph again (~9 h, ~16
+CU), while the Mac already has ~340 of the graphs cached and costs nothing (~2.5 h to build the
+rest, then ~20 min an epoch, ~20 h in all; it can be split over nights with `--resume`).

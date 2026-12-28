@@ -211,3 +211,48 @@ def test_lift_term_uses_the_lift_weights_and_direction():
     assert (shear.grad[:, 0] == 0).all() and (shear.grad[d.surface, 1] != 0).all()
     with pytest.raises(ValueError, match="lift"):
         gnn_step_loss(GNN(8, 2), d, cl_weight=1.0)
+
+
+def test_resume_continues_a_cut_off_run(tmp_path, monkeypatch):
+    """2 epochs, then 'disconnect'; --resume runs epochs 2-3 only and ends where an uncut
+    4-epoch run ends"""
+    from torch_geometric.loader import DataLoader
+
+    import afrans.engine as engine
+    from afrans.config import TrainConfig
+
+    monkeypatch.setattr(engine, "CKPT_DIR", tmp_path)
+    data = [_sim(s) for s in (20, 21, 22)]
+
+    def run(epochs, resume=False, tag="cut"):
+        torch.manual_seed(0)
+        cfg = TrainConfig(model="gnn", hidden_channels=8, epochs=epochs, tag=tag)
+        model = GNN(7, 8)
+        hist, _ = engine.fit_gnn(model, DataLoader(data, batch_size=1, shuffle=True),
+                                 DataLoader(data, batch_size=1), cfg, verbose=False, resume=resume)
+        return hist, model
+
+    run(2)   # stands in for a 4-epoch run cut off after epoch 1
+    hist, model = run(4, resume=True)
+    full_hist, full_model = run(4, tag="full")
+    assert len(hist["val"]) == 4
+    assert hist["val"] == pytest.approx(full_hist["val"], rel=1e-5)
+    for a, b in zip(model.parameters(), full_model.parameters()):
+        torch.testing.assert_close(a, b)
+
+
+def test_resume_refuses_a_run_with_other_settings(tmp_path, monkeypatch):
+    from torch_geometric.loader import DataLoader
+
+    import afrans.engine as engine
+    from afrans.config import TrainConfig
+
+    monkeypatch.setattr(engine, "CKPT_DIR", tmp_path)
+    data = [_sim(23)]
+    cfg = TrainConfig(model="gnn", hidden_channels=8, epochs=1, tag="x")
+    engine.fit_gnn(GNN(7, 8), DataLoader(data), DataLoader(data), cfg, verbose=False)
+    state = torch.load(tmp_path / f"{cfg.run_name()}.last.pt", weights_only=False)
+    state["train_cfg"]["lr"] = 0.5
+    torch.save(state, tmp_path / f"{cfg.run_name()}.last.pt")
+    with pytest.raises(ValueError, match="lr"):
+        engine.fit_gnn(GNN(7, 8), DataLoader(data), DataLoader(data), cfg, verbose=False, resume=True)
