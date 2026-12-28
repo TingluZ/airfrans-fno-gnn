@@ -218,7 +218,7 @@ def test_resume_continues_a_cut_off_run(tmp_path, monkeypatch):
     4-epoch run ends"""
     from torch_geometric.loader import DataLoader
 
-    import afrans.engine as engine
+    from afrans import engine
     from afrans.config import TrainConfig
 
     monkeypatch.setattr(engine, "CKPT_DIR", tmp_path)
@@ -244,7 +244,7 @@ def test_resume_continues_a_cut_off_run(tmp_path, monkeypatch):
 def test_resume_refuses_a_run_with_other_settings(tmp_path, monkeypatch):
     from torch_geometric.loader import DataLoader
 
-    import afrans.engine as engine
+    from afrans import engine
     from afrans.config import TrainConfig
 
     monkeypatch.setattr(engine, "CKPT_DIR", tmp_path)
