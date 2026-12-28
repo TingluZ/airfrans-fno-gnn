@@ -279,11 +279,17 @@ def fit(model, train_loader, val_loader, train_cfg, grid_cfg, weight, verbose=Tr
 
     return history, path
 
-def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None, lift=None):
+def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None, lift=None,
+            resume=False):
     """
     No grid_cfg and weight map, mirrors fit() structure otherwise.
     drag: a DragTerm, needed when train_cfg.cd_weight > 0; lift: one with
     lift=True, needed when train_cfg.cl_weight > 0.
+
+    After every epoch the run's state (model, optimiser, history, best val
+    loss, RNG) is saved to <run>.last.pt next to the best checkpoint.
+    resume=True continues from that file if it exists, so a run cut off by
+    a disconnect loses at most the epoch in progress.
     """
     device = resolve_device(train_cfg)
     model.to(device)
@@ -293,10 +299,27 @@ def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None,
     CKPT_DIR.mkdir(parents=True, exist_ok=True)
     path = CKPT_DIR / f"{train_cfg.run_name()}.pt"
 
+    last_path = path.with_suffix(".last.pt")
+
     history = {"train":[], "val":[]}
     best_val = float("inf")
+    start = 0
+    if resume and last_path.exists():
+        state = torch.load(last_path, map_location=device, weights_only=False)
+        # where and how long it runs may change (a Colab run finished on the Mac); what it learns may not
+        free = {"device", "num_workers", "epochs"}
+        saved, now = state["train_cfg"], train_cfg.to_dict()
+        diff = sorted(k for k in set(saved) | set(now) if k not in free and saved.get(k) != now.get(k))
+        if diff:
+            raise ValueError(f"{last_path} was saved by a run with different settings: {diff}")
+        model.load_state_dict(state["model"])
+        opt.load_state_dict(state["optimizer"])
+        history, best_val, start = state["history"], state["best_val"], state["epoch"] + 1
+        torch.set_rng_state(state["rng"])
+        if verbose:
+            print(f"resuming after epoch {state['epoch']} (best val so far {best_val:.5f})")
 
-    for epoch in range(train_cfg.epochs):
+    for epoch in range(start, train_cfg.epochs):
         t0 = time.perf_counter()
         # The Cd term starts at epoch cd_start: on an untrained model the drag error is
         # large and noisy, and its gradient would fight the fields before they exist.
@@ -330,5 +353,11 @@ def fit_gnn(model, train_loader, val_loader, train_cfg, verbose=True, drag=None,
             dt = time.perf_counter() - t0
             print(f"epoch {epoch:3d} train {train_loss:.5f} val {val_loss:.5f} "
                   f"({dt:.1f}s) {'*' if val_loss == best_val else ''}")
+
+        tmp = last_path.with_suffix(".tmp")   # atomic: a disconnect never leaves half a file
+        torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "epoch": epoch,
+                    "history": history, "best_val": best_val, "rng": torch.get_rng_state(),
+                    "train_cfg": train_cfg.to_dict()}, tmp)
+        tmp.replace(last_path)
 
     return history, path

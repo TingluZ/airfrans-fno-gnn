@@ -60,6 +60,8 @@ def main():
                         "--wall-shear-weight. With --cd-weight it pins the whole surface force")
     p.add_argument("--cd-start", type=int,
                    help="first epoch with the Cd/Cl terms (default 10: the fields learn first)")
+    p.add_argument("--resume", action="store_true",
+                   help="continue from <run>.last.pt if a cut-off run left one (saved every epoch)")
     p.add_argument("--device", default="cpu",
                    help="cpu (default, as the published runs), cuda on Colab, or auto")
     p.add_argument("--graph-cache", metavar="DIR",
@@ -134,7 +136,8 @@ def main():
             if train_cfg.cd_weight else None)
     lift = (DragTerm(norm, panel=train_cfg.panel_pressure, freestream=train_cfg.freestream_units,
                      lift=True) if train_cfg.cl_weight else None)
-    history, ckpt_path = fit_gnn(model, train_loader, val_loader, train_cfg, drag=drag, lift=lift)
+    history, ckpt_path = fit_gnn(model, train_loader, val_loader, train_cfg, drag=drag, lift=lift,
+                                 resume=args.resume)
 
     history_path = ckpt_path.with_suffix(".json")
     history_path.write_text(json.dumps(history, indent=2))
