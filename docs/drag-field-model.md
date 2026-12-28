@@ -375,3 +375,39 @@ epoch, and the write is atomic, so the two runs can share the cache. Evaluate ea
 | a run with Cd MAE ≤ 0.003, Cl MAE ≤ 0.045, surface p ≤ 8.5% | that run's settings go to the 3-seed full run (Colab, ask first) |
 | only the Cl term helps Cl | keep both terms; tune their weights |
 | neither keeps Cl and fields | the freestream-units model goes forward as it is, with the scalar baseline for Cd |
+
+### Lower-weight pilots (27–28 December 2026)
+
+Same 40 validation sims. Surface Cp RMSE is the speed-independent surface error added to
+`evaluate_gnn.py` on 27 December (the "surface pressure" column is in kinematic pressure, so it
+grows with U²).
+
+| run | Cl MAE | Cd MAE | Cd Spearman | surface p | surface Cp RMSE, median | all-point vy / nu_t |
+|---|---:|---:|---:|---:|---:|---:|
+| freestream units | 0.042 | 0.0061 | 0.74 | **7.7%** | **0.059** | 33% / 39% |
+| `--cd-weight 1` | 0.077 | **0.0016** | **0.93** | 12.3% | — | 44% / 56% |
+| `--cd-weight 0.3` | 0.063 | **0.0016** | 0.89 | 11.0% | — | 42% / 50% |
+| `--cd-weight 0.3 --cl-weight 0.3` | **0.010** | 0.0022 | 0.83 | 10.1% | 0.074 | 42% / 45% |
+| `--cd-weight 0.1 --cl-weight 0.1` | 0.011 | 0.0021 | 0.79 | 9.2% | 0.071 | **33% / 39%** |
+
+- **The lift term works.** Constraining both force components took Cl MAE from 0.063 to 0.010:
+  with drag alone, the model turned the pressure force instead of correcting it.
+- **At 0.1 the fields recover**, except surface pressure. Velocity and nu_t errors are within 1%
+  of the freestream run, and the all-point pressure error is lower (median 0.114 against 0.139).
+- **Surface Cp is worse at high angle.** The median surface Cp RMSE misses the bar set before the
+  run (≤ 0.062). The extra error is in 27 of 40 cases and tracks the angle of attack (correlation
+  0.65), not speed or thickness; the six worst are at 11–14°, and their Cl is better, not worse.
+  Likely, the model gets the force right but smooths the tall, narrow leading-edge suction peak
+  that RMSE weighs most (not checked against the fields).
+- **One case all models miss:** `airFoil2D_SST_50.077_-4.416_2.834_4.029_1.0_5.156` (5% thick,
+  −4.4°, separated, CFD Cd 0.046), surface Cp RMSE ~2.9 in every run. The panel method gives a
+  leading-edge suction peak of Cp −11.6 there, where the separated flow never goes below −1; its
+  panel Cp error (RMSE 3.1) is the model's error. Thin leading edges at off-design angles will do
+  the same. A trust-gate check on strong panel suction peaks would catch them without retraining.
+- Cd from the model (0.0021) is still worse than the scalar baseline on the same sims (0.00146).
+
+**Decision (T, 28 December):** take the `--cd-weight 0.1 --cl-weight 0.1` model to the 3-seed
+full run, accepting the surface Cp miss at high angle for the lift and drag gains. Notebook:
+[colab_train_forces_v3.ipynb](../colab_train_forces_v3.ipynb). Its first epoch builds every graph
+with the panel method (~15–20 s a sim on CPU), so seed 42 starts slowly; seeds 43 and 44 read the
+cache.
