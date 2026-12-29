@@ -32,19 +32,26 @@ def save_model(path, model, train_cfg):
     torch.save({"model": model.state_dict(), "train_cfg": train_cfg.to_dict()}, path)
 
 
-def save_case(path, pos, sdf, normals, surface, truth):
-    """float32 halves the size; positions keep ~1e-7 chord precision near the wall"""
+def save_case(path, pos, sdf, normals, surface, truth, outline=None):
+    """
+    float32 halves the size; positions keep ~1e-7 chord precision near the wall.
+    outline: the airfoil outline clockwise from the trailing edge, (n, 2),
+    which panel-pressure models need (kept in float64: the panel method
+    differences neighbouring points).
+    """
+    extra = {} if outline is None else {"outline": np.asarray(outline, np.float64)}
     np.savez_compressed(path,
                         pos=pos.astype(np.float32),
                         sdf=np.asarray(sdf, np.float32).reshape(-1),
                         normals=normals.astype(np.float32),
                         surface=np.asarray(surface, bool).reshape(-1),
-                        truth=truth.astype(np.float32))
+                        truth=truth.astype(np.float32), **extra)
 
 
 def load_case(path):
+    """-> dict of arrays; "outline" only for cases exported with one"""
     with np.load(path) as z:
-        return {k: z[k] for k in ("pos", "sdf", "normals", "surface", "truth")}
+        return {k: z[k] for k in ("pos", "sdf", "normals", "surface", "truth", "outline") if k in z}
 
 
 def load_manifest(root):

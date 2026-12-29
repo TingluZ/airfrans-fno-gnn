@@ -120,7 +120,7 @@ def predict(req: PredictRequest):
     case = case_with_edges(req.case_id)
     pred = predict_case(state["model"], state["cfg"], state["norm"], case["pos"], case["sdf"],
                         case["normals"], np.radians(aoa_deg), u_inf, edge_index=case["edge_index"],
-                        surface=case["surface"])
+                        surface=case["surface"], outline=case.get("outline"))
     ms = (time.perf_counter() - t0) * 1000
 
     # the CFD answer only exists at the case's own inflow

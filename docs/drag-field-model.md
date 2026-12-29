@@ -420,3 +420,49 @@ device, workers and epoch count, so a Colab run can be finished on the Mac. Seed
 the Mac: a new Colab session would download the data and rebuild every graph again (~9 h, ~16
 CU), while the Mac already has ~340 of the graphs cached and costs nothing (~2.5 h to build the
 rest, then ~20 min an epoch, ~20 h in all; it can be split over nights with `--resume`).
+
+## forces-v3: full training, test set (29 December 2026)
+
+Cd 0.1 + Cl 0.1 model, all 720 training sims, 50 epochs, seeds 42, 43, 44 (42 and 43 on a Colab
+T4, best epochs 46–49). Evaluated on the 200 test sims on the Mac. Results:
+`data/results/forces/results_gnn_forces_v3_test_{s42,ensemble}.json`.
+
+| | Cl MAE (max) | Cd MAE (max) | Cd Spearman | negative Cd | pressure error, all / surface |
+|---|---:|---:|---:|---:|---:|
+| forces-v2 ensemble (23 Dec) | 0.086 (0.67) | 0.018 (0.074) | −0.21 | 82 | 34% / 11.4% |
+| quadratic regression on the name | 0.033 | 0.00063 | 0.969 | 0 | — |
+| gradient boosting on the name | 0.035 | **0.00059** | 0.957 | 0 | — |
+| forces-v3 seed 42 | 0.010 | 0.0012 | 0.947 | 0 | 9.5% / 5.7% |
+| **forces-v3 ensemble** | **0.0075** (0.14) | 0.00075 (0.004) | **0.985** | 0 | **7.4% / 5.4%** |
+
+- **Lift is solved for this dataset:** 11x better than forces-v2 and 4x better than the best
+  regression on the name.
+- **Drag is now as good as the regressions:** Cd MAE 0.00075 against 0.00059–0.00063, and the
+  ranking is better (Spearman 0.985 against 0.957–0.969). Friction drag: Cd_v MAE 0.00017, none
+  negative.
+- **The fields got better, not worse, than forces-v2:** the surface-pressure trade-off accepted in
+  the pilot was against the freestream-units model, not against what is published. Per-case
+  surface Cp RMSE was not saved for forces-v2, so the comparison uses the older metric.
+- **Surface Cp still worsens at high angle:** median Cp RMSE 0.047 / 0.042 / 0.066 / 0.117 for
+  angles −6–0 / 0–5 / 5–10 / 10–16° (Spearman 0.60 with |angle|; none with thickness or speed).
+  The worst six are all 12–15°, mostly thin (5.7–9%): the leading-edge suction peak. The largest
+  surface errors in the older metric (U 86–90) are the same high-angle cases, inflated by that
+  metric's U² scaling (Spearman 0.66 with U).
+- **Pressure drag is slightly too high, systematically:** +0.00067 on average (5% of Cd), positive
+  in 166 of 200 cases, larger at low speed (Spearman −0.44 with U) and at high angle (+0.0009 at
+  10–16°). Small next to the Cd error, but a candidate for a calibration if Cd is shown to users.
+- **The seed spread is a weak trust signal now:** Spearman 0.27 with the Cl error (forces-v2:
+  0.41), mean spread 0.015, max 0.055. With a worst Cl error of 0.14 there is little left to flag;
+  aero-lab-agent's gate threshold (0.2 spread) would never fire and needs recalibrating.
+
+**Export.** `export_serving.py` now handles panel-pressure and freestream-units models: case files
+carry the airfoil outline (the serve path runs the panel method on it), and the eval and serve
+paths agree exactly on a smoke checkpoint. To publish to the Hub's `forces-v3` branch:
+
+```bash
+python scripts/export_serving.py --out data/serving_v3 \
+    --checkpoint data/checkpoints/gnn_h64_l4_k8_gc16_lr0.001_s4{4,2,3}_sw1_ws1_pp_fu_cd0.1_cl0.1.pt \
+    --upload tingluzhang/airfrans-gnn --revision forces-v3
+```
+
+(seed 44 first: it becomes `model.pt`, the best single seed by val loss.)
