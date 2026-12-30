@@ -1,7 +1,8 @@
 # AirfRANS surrogate: FNO vs GNN
 
-> **Work in progress.** Part 1, the FNO vs GNN comparison, is complete. Part 2, retraining the
-> GNN for lift and drag, has fixed lift; drag is still open.
+> **Status.** Part 1, the FNO vs GNN comparison, is complete. Part 2, retraining the GNN for
+> lift and drag, has reached its goal: the forces-v3 model predicts both from the flow field, with
+> no negative drag on the test set. Open items are in [Part 4](#part-4--limitations-and-future-work).
 
 Comparing a Fourier Neural Operator against a graph neural network (GraphSAGE)
 as surrogate models for steady-state RANS airfoil aerodynamics.
@@ -13,16 +14,18 @@ boundary layer, and see per-case errors, on [my portfolio site](https://tingluz.
 ## Progress so far
 
 - **Done:** the FNO vs GNN comparison (the GNN wins every channel); the GNN retrained for lift
-  and drag (surface loss and a global shape context, 3 seeds); a live what-if API on Cloud Run;
-  the retrained model published on the Hugging Face Hub, where the
-  [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) CFD agent uses it.
-- **Improved:** on the 200 test airfoils, the error in the lift coefficient fell from
-  Cl MAE 0.225 to 0.086 (3-seed ensemble), the surface pressure error from 54% to 11%, and every
-  predicted field got better. The spread between seeds flags the bad lift predictions.
-- **Still to improve:** drag. The Cd ranking is wrong and the viscous drag changes sign between
-  seeds (82 of 200 test cases have negative Cd). A scalar model on the airfoil parameters alone
-  gets Cd within 0.0006 (Spearman 0.97), which is now the bar the GNN has to reach. Also: calibrating the uncertainty, and moving
-  the live API to the retrained model once drag is fixed.
+  and drag in two rounds (forces-v2: surface loss and a global shape context; forces-v3: plus a
+  wall-shear output, pressure as a correction to a panel method, freestream units and a Cl/Cd
+  loss; 3 seeds each); a live what-if API on Cloud Run; both retrained models published on the
+  Hugging Face Hub, where the [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) CFD
+  agent runs forces-v3.
+- **Improved:** on the 200 test airfoils (3-seed ensemble), Cl MAE fell from 0.225 to 0.0075
+  and Cd MAE from 0.066 to 0.00075 (6% of the mean Cd), with no negative Cd (85 before). Drag is
+  now close to a scalar model fitted on the airfoil parameters (Cd MAE 0.0006) and ranks
+  designs better (Spearman 0.985 against 0.969), and the pressure error fell from 57% to 7.4%.
+- **Still to improve:** a small systematic pressure-drag bias (+0.0007), the surface pressure at
+  high angle of attack, calibrating the uncertainty (the seed spread is now a weak signal), and
+  moving the live API to the retrained model.
 
 Contents: [Part 1 · FNO vs GNN](#part-1--original-work-fno-vs-gnn) ·
 [Part 2 · Lift and drag](#part-2--retraining-the-gnn-for-lift-and-drag) ·
@@ -253,7 +256,7 @@ options together give the best forces, on the same 40 validation simulations:
 The short ablation was misleading: the component that most needed training looked harmful
 after 15 epochs.
 
-### Full training, test set
+### Full training, test set (forces-v2)
 
 Both options, all training simulations, 50 epochs, 3 seeds (Colab T4,
 `colab_train_forces.ipynb`), on the 200 test simulations:
@@ -261,8 +264,8 @@ Both options, all training simulations, 50 epochs, 3 seeds (Colab T4,
 | | Cl MAE | Cl Spearman | Cd MAE | negative Cd | pressure error (all / surface) |
 |---|---:|---:|---:|---:|---:|
 | published GNN | 0.225 | 0.944 | 0.066 | 85 / 200 | 57% / 54% |
-| new GNN, single seeds | 0.096–0.127 | 0.956–0.980 | 0.018–0.036 | 57–133 / 200 | 44–46% / 14–16% |
-| new GNN, 3-seed ensemble | 0.086 | 0.980 | 0.018 | 82 / 200 | 34% / 11% |
+| forces-v2, single seeds | 0.096–0.127 | 0.956–0.980 | 0.018–0.036 | 57–133 / 200 | 44–46% / 14–16% |
+| forces-v2, 3-seed ensemble | 0.086 | 0.980 | 0.018 | 82 / 200 | 34% / 11% |
 
 Every field improved too (3-seed ensemble; the published GNN's numbers are in Part 1):
 
@@ -273,14 +276,15 @@ Every field improved too (3-seed ensemble; the published GNN's numbers are in Pa
 | pressure | 34.3%     | 11.4%   |
 | nu_t     | 40.3%     | 2.1%    |
 
-**Lift is now usable.** The ensemble's Cl error is less than 40% of the published model's, and
+**Lift became usable.** The ensemble's Cl error is less than 40% of the published model's, and
 the seed spread flags bad answers: Spearman 0.41 between spread and error; 14 of the 18 cases
 with a Cl error above 0.2 are in the 20% with the largest spread, and dropping that 20% brings
 the Cl MAE to 0.063.
 
-**Drag is not.** The Cd ranking is still wrong (Spearman −0.21), and the viscous drag changes
-sign from seed to seed (negative in 121, 19 and 84 of 200 cases), because the wall speed is now
-small (0.02–0.04 U) but its direction is not reliable. Pressure drag is still too low on average.
+**Drag did not.** The Cd ranking was still wrong (Spearman −0.21), and the viscous drag changed
+sign from seed to seed (negative in 121, 19 and 84 of 200 cases), because the wall speed was
+small (0.02–0.04 U) but its direction was not reliable. Pressure drag was too low on average.
+This model was published as `forces-v2` for its lift; drag is fixed in forces-v3, below.
 
 Plan, all numbers and commands: [docs/retrain-for-forces.md](docs/retrain-for-forces.md).
 
@@ -298,18 +302,68 @@ the 200 test simulations:
 | linear | 0.0010 | 0.944 | 0 | 0.072 | 0.985 |
 | **quadratic** | **0.0006** | **0.969** | **0** | **0.033** | **0.996** |
 | gradient-boosted trees | 0.0006 | 0.957 | 0 | 0.035 | 0.996 |
-| GNN, 3-seed ensemble (above) | 0.0178 | −0.209 | 82 | 0.086 | 0.980 |
+| forces-v2, 3-seed ensemble (above) | 0.0178 | −0.209 | 82 | 0.086 | 0.980 |
+| forces-v3, 3-seed ensemble (below) | 0.00075 | **0.985** | **0** | **0.0075** | **1.000** |
 
-The GNN's drag is five times worse than predicting the mean, and the quadratic model is about
-30 times better than the GNN. Its error is 5% of the mean Cd, largest above 10° and on thin
+forces-v2's drag was five times worse than predicting the mean, and the quadratic model about
+30 times better than forces-v2. Its error is 5% of the mean Cd, largest above 10° and on thin
 airfoils, where the flow starts to separate. Boosted trees do no better, so the quadratic is not
 missing structure.
 
 This does not make the GNN pointless: the scalar model only works for NACA shapes described by
-those parameters, and it gives no flow field. It sets the bar for the field route (predict the
-wall shear, learn the pressure as a correction to a panel method, then a Cd loss), and it is a
-validated drag number for [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) inside the
-training envelope. Details: [docs/force-baseline.md](docs/force-baseline.md).
+those parameters, and it gives no flow field. It set the bar for the field route below, and it
+is a second, independent drag number for [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent)
+inside the training envelope. Details: [docs/force-baseline.md](docs/force-baseline.md).
+
+### Drag from the field (forces-v3)
+
+Drag is a small difference of large forces: pressure on the front and back of the airfoil nearly
+cancels, and friction comes from a velocity gradient at a wall where the velocity is zero. Four
+changes, each tested on its own (300 training simulations, 40 validation simulations) before the
+full run:
+
+1. **Wall-shear output** (`--wall-shear-weight 1`, with `--hidden-channels 64`). The model
+   predicts the skin-friction vector at the wall directly, instead of differentiating a
+   near-zero velocity. Friction drag became right in sign and level (no negative Cd_v).
+2. **Pressure as a correction to a panel method** (`--panel-pressure`, `src/afrans/panel.py`).
+   A Hess-Smith panel method gives the potential-flow pressure at every node, as an input; the
+   model learns only what viscosity changes. The pressure error more than halved.
+3. **Freestream units** (`--freestream-units`). Targets are rescaled to a 60 m/s inflow, so a
+   slow case's pressure is no longer ~6x smaller than a fast one's and down-weighted in the
+   loss. Slow cases had had five times the drag error of fast ones; after this, the same.
+4. **Lift and drag in the loss** (`--cd-weight 0.1 --cl-weight 0.1`). AirfRANS's force
+   integral is linear in the surface pressure and shear, so Cl and Cd are exact weighted sums
+   of the outputs and can be trained on. A drag term alone made the model turn the pressure
+   force rather than correct it (lift got worse); constraining both components fixed that.
+
+Full training, all training simulations, 50 epochs, 3 seeds, on the 200 test simulations:
+
+| | Cl MAE (max) | Cd MAE (max) | Cd Spearman | negative Cd | pressure error (all / surface) |
+|---|---:|---:|---:|---:|---:|
+| forces-v2, 3-seed ensemble | 0.086 (0.67) | 0.018 (0.074) | −0.21 | 82 / 200 | 34% / 11.4% |
+| scalar model (quadratic) | 0.033 | 0.00063 | 0.969 | 0 | – |
+| forces-v3, seed 42 | 0.010 | 0.0012 | 0.947 | 0 | 9.5% / 5.7% |
+| **forces-v3, 3-seed ensemble** | **0.0075** (0.14) | 0.00075 (0.004) | **0.985** | **0** | **7.4% / 5.4%** |
+
+Field errors, 3-seed ensemble:
+
+| Target | all points | surface |
+|----------|----------:|--------:|
+| vx       | 14.4%     | 2.6%    |
+| vy       | 20.7%     | 1.5%    |
+| pressure | 7.4%      | 5.4%    |
+| nu_t     | 29.9%     | 1.2%    |
+
+- **Lift**: 11x better than forces-v2 and 4x better than the scalar model.
+- **Drag**: close to the scalar model (MAE 0.00075 against 0.00063), with a better ranking. Friction drag Cd_v MAE
+  0.00017, none negative.
+- **Remaining errors**: pressure drag is slightly too high in 166 of 200 cases (+0.0007 on
+  average, 5% of Cd), more so at low speed and high angle. The surface pressure gets worse with
+  angle (median Cp RMSE 0.04–0.05 below 5°, 0.12 at 10–16°): the leading-edge suction peak is
+  smoothed. The seed spread is now a weak trust signal (Spearman 0.27 with the Cl error).
+
+Every pilot, its decision table and its result: [docs/drag-field-model.md](docs/drag-field-model.md).
+Training notebook: [colab_train_forces_v3.ipynb](colab_train_forces_v3.ipynb).
 
 ---
 
@@ -359,17 +413,17 @@ ARTIFACT_DIR=data/serving_artifacts uvicorn serve.app:app --port 7860  # then op
 
 ### Models on the Hugging Face Hub
 
-[tingluzhang/airfrans-gnn](https://huggingface.co/tingluzhang/airfrans-gnn) has two branches:
+[tingluzhang/airfrans-gnn](https://huggingface.co/tingluzhang/airfrans-gnn) has three branches:
 
 | branch | model | used by |
 |---|---|---|
 | `main` | the published GNN (Part 1) | the Cloud Run API |
-| `forces-v2` | the GNN retrained for lift and drag (Part 2): seed 44 as `model.pt`, all 3 seeds in `members/` | [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) |
+| `forces-v2` | the first retrained GNN (Part 2): good lift, unreliable drag; seed 44 as `model.pt`, all 3 seeds in `members/` | (superseded) |
+| `forces-v3` | the GNN retrained for lift and drag from the field (Part 2): seed 44 as `model.pt`, all 3 seeds in `members/`; case files carry the airfoil outline for the panel method | [aero-lab-agent](https://github.com/TingluZ/aero-lab-agent) |
 
-`forces-v2` stays off `main` until drag is fixed, so the live API keeps a model whose behaviour is
-known. Its model card (from `docs/model_cards/forces-v2.md`) lists the test-set numbers and the
-drag caveat. aero-lab-agent runs the model in NumPy, including the shape encoder; on its 20
-validation cases the mean |Cl error| fell from 0.25 to 0.09.
+The live API still serves `main`; moving it to forces-v3 is in Part 4. aero-lab-agent runs
+forces-v3 in NumPy, including the shape encoder and the panel method, and matches this
+repository's per-case Cl and Cd.
 
 ### Interactive explorer
 
@@ -385,8 +439,9 @@ files for the explorer on the portfolio site (link at the top).
 **Across the project**
 
 - **Single train/val/test split, no cross-validation.** Most reported numbers are single-seed
-  point estimates with no error bars. Only the retrained GNN has 3 seeds, and its spread is
-  not small: Cl MAE 0.096 to 0.127, negative Cd in 57 to 133 of 200 test cases.
+  point estimates with no error bars. Only the retrained GNNs have 3 seeds; forces-v2's spread
+  was large (Cl MAE 0.096 to 0.127, negative Cd in 57 to 133 of 200 test cases). The forces-v3
+  pilots that chose its settings were single runs on 40 validation simulations.
 - **Limited hyperparameter search.** Grid resolution was chosen from a small, quick sweep
   on 3 simulations; neither model's architecture hyperparameters (hidden channels, depth,
   learning rate) were swept systematically.
@@ -405,12 +460,14 @@ files for the explorer on the portfolio site (link at the top).
 **Part 2 · Lift and drag**
 
 - **Little uncertainty quantification.** The FNO and the published GNN produce point
-  predictions only. The retrained GNN's seed spread in Cl flags its bad lift predictions
-  (Spearman 0.41 with the error), but it has not been calibrated or checked for the fields.
-- **Drag is not usable yet.** The retrained GNN predicts lift well (ensemble Cl MAE 0.086 on
-  the test set), but its Cd ranking is wrong and 82 of 200 test cases have negative Cd; see
-  [Part 2](#full-training-test-set). The published GNN's lift was not usable either
-  (Cl MAE 0.225).
+  predictions only. forces-v2's seed spread in Cl flagged its bad lift predictions (Spearman 0.41
+  with the error); forces-v3's errors are smaller and its spread follows them less (0.27), so it
+  needs recalibrating as a trust signal. Neither has been checked for the fields.
+- **Drag has a small bias and an envelope.** forces-v3's pressure drag is too high on average
+  (+0.0007), and its surface pressure is least accurate at high angle, where the leading-edge
+  suction peak is smoothed. One thin, separated case at −4.4° is missed by every model: the
+  panel method's suction peak there is far from the real flow. All of this is inside the
+  AirfRANS NACA family; other shapes are untested.
 
 ### Future work
 
@@ -428,11 +485,9 @@ files for the explorer on the portfolio site (link at the top).
 
 **Physics and forces**
 
-- Fix drag at the wall: predict the wall shear directly instead of differentiating a near-zero
-  velocity (`--wall-shear-weight`: friction drag now right in sign and level), learn the
-  pressure as a correction to a panel method (`--panel-pressure`, pilot pending), then add a Cd
-  loss. Progress and results: [docs/drag-field-model.md](docs/drag-field-model.md). The scalar baseline (Part 2) is the bar:
-  Cd MAE 0.0006 on the test set.
+- Correct forces-v3's pressure-drag bias (a calibration on the training set, or a finer
+  surface loss near the leading edge), and flag cases where the panel method's suction peak is
+  unrealistic, which is where the model fails.
 - Re-run the no-slip experiment with the corrected target, as a properly scoped constraint
   experiment (no-slip or divergence-free): full-scale
   training, a wider weight sweep, and a warmup schedule that introduces the penalty only
@@ -447,8 +502,8 @@ files for the explorer on the portfolio site (link at the top).
   the fields and Cd, and serve it with each prediction as a trust signal.
 - Evaluate on airfoil shapes genuinely outside the training distribution, not just a
   held-out split of the same shape family.
-- Use the seed ensemble in aero-lab-agent's trust gate, and move the live API to the
-  retrained model once drag is fixed.
+- Recalibrate the seed-spread threshold in aero-lab-agent's trust gate for forces-v3, and move
+  the live API to forces-v3 (its serve path needs the airfoil outline for the panel method).
 
 ---
 
@@ -475,10 +530,13 @@ jupyter notebook comparison.ipynb
 # final numbers on the true held-out test set (run once)
 jupyter notebook run_testset.ipynb
 
-# Part 2: the force-aware GNN (or colab_train_forces.ipynb on a GPU), then its test-set Cl/Cd
-python scripts/train_gnn.py --surface-weight 1 --global-context 16 --seed 42
+# Part 2: forces-v3 (or colab_train_forces_v3.ipynb on a GPU), then its test-set Cl/Cd
+python scripts/train_gnn.py --surface-weight 1 --global-context 16 --hidden-channels 64 \
+    --wall-shear-weight 1 --panel-pressure --freestream-units --cd-weight 0.1 --cl-weight 0.1 \
+    --seed 42 --graph-cache data/graph_cache
 python scripts/evaluate_gnn.py --split test \
-    --checkpoint data/checkpoints/gnn_h32_l4_k8_gc16_lr0.001_s42_sw1.pt --out forces/results_s42.json
+    --checkpoint data/checkpoints/gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_fu_cd0.1_cl0.1.pt \
+    --out forces/results_s42.json
 
 # scalar drag baseline: CFD coefficients for every sim (once, ~6 min), then fit and score
 python scripts/precompute_forces.py
@@ -518,7 +576,7 @@ airfrans-fno-gnn/
 ├── scripts/
 │   ├── build_cache.py       # build the FNO's grid cache (once per resolution)
 │   ├── train.py             # train the FNO
-│   ├── train_gnn.py         # train the GNN (--surface-weight, --global-context, --wall-shear-weight)
+│   ├── train_gnn.py         # train the GNN (force options: see Part 2; --resume continues a run)
 │   ├── evaluate.py          # FNO point-space evaluation
 │   ├── evaluate_gnn.py      # GNN fields + Cl/Cd, single model or seed ensemble
 │   ├── precompute_forces.py # CFD Cl/Cd of every simulation -> data/results/forces/cfd_coefficients.json
@@ -532,18 +590,19 @@ airfrans-fno-gnn/
 ├── docs/
 │   ├── retrain-for-forces.md     # Part 2: diagnosis, plan, every result
 │   ├── force-baseline.md         # Part 2: the scalar drag baseline and what it means for the GNN
-│   ├── drag-field-model.md       # Part 2: the wall-shear output for friction drag, and its pilot
+│   ├── drag-field-model.md       # Part 2: forces-v3, drag from the field: every pilot and the test set
 │   └── model_cards/              # Hub model-card notes, one per published export
 ├── initial_investigation.ipynb   # first dataset exploration
 ├── fno_investigation.ipynb       # diagnosing the FNO's training-objective mismatch
 ├── comparison.ipynb              # FNO vs GNN: training curves, timing, accuracy, qualitative plots
 ├── run_testset.ipynb             # final numbers on the true held-out test set
-├── colab_train_forces.ipynb      # Part 2: 3-seed training on a Colab GPU
+├── colab_train_forces.ipynb      # Part 2: forces-v2, 3-seed training on a Colab GPU
+├── colab_train_forces_v3.ipynb   # Part 2: forces-v3, 3-seed training on a Colab GPU
 └── data/
     ├── split.json                # train/val split
     ├── results/                  # evaluation outputs (tracked)
     │   ├── original/             #   Part 1: FNO and GNN, val and test
-    │   └── forces/               #   Part 2: baseline, ablations, long runs, 3-seed test set
+    │   └── forces/               #   Part 2: baseline, ablations, pilots, forces-v2 and v3 test sets
     ├── Dataset/                  # AirfRANS (gitignored)
     ├── cache/                    # grid caches, weight maps, normaliser (gitignored)
     ├── checkpoints/              # model weights + training histories (gitignored)
