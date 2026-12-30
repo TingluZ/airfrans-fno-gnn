@@ -1,23 +1,24 @@
 """
 Package the trained k-NN GNN and a spread of test airfoils for the API
 
-Run where the checkpoint, normaliser and AirfRANS dataset live (your Mac):
+Run on the machine that holds the checkpoint, normaliser and AirfRANS dataset:
 
     python scripts/export_serving.py --out data/serving_artifacts
     python scripts/export_serving.py --out data/serving_artifacts --upload tingluzhang/airfrans-gnn
 
---upload pushes the folder to a Hugging Face model repo with your local
+--upload pushes the folder to a Hugging Face model repo using the local Hub
 login (`hf auth login`), creating the repo if needed. --revision puts it on a
-branch of that repo instead of main: use it for a model the consumers can't
-run yet (aero-lab-agent reads main), e.g. --revision forces-v2.
+branch of that repo instead of main, for a model that consumers cannot run
+yet (aero-lab-agent reads main), e.g. --revision forces-v2.
 
 Several --checkpoint paths export a seed ensemble: the first becomes model.pt
-(what the API serves), and all of them go to members/ with members.json. The deploy workflow bakes
-it into the Cloud Run image. Case ids match the portfolio explorer's (position in the test set).
+(what the API serves), and all of them go to members/ with members.json. The
+deploy workflow bakes the folder into the Cloud Run image. Case ids match the
+portfolio explorer's (position in the test set).
 
-For each exported case it also re-runs the model through the serving path
-(float32 arrays, afrans.inference) and prints the relative L2 error next to
-the evaluation path's, so you can see the two agree before uploading.
+For each exported case the model is also run through the serving path
+(float32 arrays, afrans.inference), and the relative L2 error is printed next
+to the evaluation path's as a check that the two agree before uploading.
 """
 
 import argparse
@@ -45,27 +46,39 @@ from afrans.serving import save_case, save_model
 from afrans.splits import simulation_names
 from afrans.web_export import ATTRIBUTION
 
-CARD = """---
+
+def model_card(model, cfg, n_cases, n_members):
+    """Hugging Face model card (the repo's README.md) for this export.
+
+    The architecture numbers come from the exported checkpoint, so the card
+    always describes the model it ships with."""
+    n_params = sum(q.numel() for q in model.parameters()) / 1e3
+    context = (f", plus a pooled airfoil-shape context of width {2 * cfg.global_context}"
+               if cfg.global_context else "")
+    members = (f"a {n_members}-seed ensemble under `members/` (listed in `members.json`), "
+               if n_members else "")
+    a = ATTRIBUTION
+    return f"""---
 license: odbl
 tags: [graph-neural-network, cfd, airfrans, surrogate-model]
 ---
 
 # AirfRANS GraphSAGE surrogate (serving artifacts)
 
-A {n_layers}-layer GraphSAGE network (PyTorch Geometric `SAGEConv`, {hidden} hidden channels,
-~{n_params} parameters{context}) on an 8-nearest-neighbour graph, predicting velocity,
-kinematic pressure and turbulent viscosity around 2D airfoils. Run: `{run_name}`.
+A {cfg.n_layers}-layer GraphSAGE network (PyTorch Geometric `SAGEConv`, {cfg.hidden_channels} hidden channels,
+~{n_params:.0f}k parameters{context}) on an 8-nearest-neighbour graph, predicting velocity,
+kinematic pressure and turbulent viscosity around 2D airfoils. Run: `{cfg.run_name()}`.
 Code, training and evaluation: https://github.com/TingluZ/airfrans-fno-gnn
 
-Contents: `model.pt` (weights + config), `normaliser.npz`, {members}and {n} test airfoils
+Contents: `model.pt` (weights + config), `normaliser.npz`, {members}and {n_cases} test airfoils
 from AirfRANS under `cases/` (mesh positions, wall distance, normals, surface
 mask and the CFD solution), listed in `cases.json`.
 
 ## Data notice
 
 The cases are a derivative of the AirfRANS dataset (Bonnet et al., NeurIPS 2022
-Datasets and Benchmarks Track, {paper_url}), licensed under the Open Database
-License (ODbL) v1.0, and shared under the same licence. Source: {data_url}
+Datasets and Benchmarks Track, {a["paper_url"]}), licensed under the Open Database
+License (ODbL) v1.0, and shared under the same licence. Source: {a["data_url"]}
 """
 
 
@@ -145,15 +158,7 @@ def main():
                       "u_inf": round(u_inf, 3), "n_points": int(len(pos)), "file": f"cases/{i}.npz"})
 
     (out / "cases.json").write_text(json.dumps(cases, indent=2))
-    (out / "README.md").write_text(CARD.format(
-        n=len(cases), n_layers=cfg.n_layers, hidden=cfg.hidden_channels,
-        n_params=f"{sum(q.numel() for q in model.parameters()) / 1e3:.0f}k",
-        context=(f", plus a pooled airfoil-shape context of width {2 * cfg.global_context}"
-                 if cfg.global_context else ""),
-        run_name=cfg.run_name(),
-        members=(f"a {len(members)}-seed ensemble under `members/` (listed in `members.json`), "
-                 if members else ""),
-        **ATTRIBUTION))
+    (out / "README.md").write_text(model_card(model, cfg, len(cases), len(members)))
     if args.card_note:
         card = (out / "README.md").read_text()
         note = Path(args.card_note).read_text().strip()

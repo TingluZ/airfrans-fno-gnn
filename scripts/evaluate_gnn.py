@@ -6,9 +6,9 @@ Evaluate one GNN checkpoint, or a seed ensemble, on val or test simulations
     python scripts/evaluate_gnn.py --split test --checkpoint A.pt B.pt C.pt --out forces/results_ens.json
 
 Reports, per target channel, the relative L2 over all points and the surface
-RMSE / training std (as before), and now also lift and drag: Cl and Cd
-integrated from the predicted fields with AirfRANS's own force code
-(afrans.forces), compared with the same integral of the CFD solution.
+RMSE / training std, plus lift and drag: Cl and Cd integrated from the
+predicted fields with AirfRANS's own force code (afrans.forces),
+compared with the same integral of the CFD solution.
 
 A model trained with --freestream-units predicts targets rescaled to the
 reference inflow; they are converted back to this case's speed first.

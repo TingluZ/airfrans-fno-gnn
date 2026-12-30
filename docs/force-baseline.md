@@ -1,7 +1,7 @@
 # Scalar force baseline
 
-Step 1 of the drag plan. Question: with no flow field at all, how well can Cl and Cd be
-predicted from the case parameters? The answer is the bar the GNN's integrated drag has to reach.
+Step 1 of the drag work (steps 2 to 4 are in [drag-field-model.md](drag-field-model.md)).
+Question: with no flow field at all, how well can Cl and Cd be predicted from the case parameters? The answer is the bar the GNN's integrated drag has to reach.
 
 ## Setup
 

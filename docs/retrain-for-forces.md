@@ -4,7 +4,7 @@ The published k-NN GraphSAGE (`gnn_h32_l4_k8_lr0.001_s42`) has good field errors
 unusable forces. aero-lab-agent's validation on 20 test airfoils (its
 `docs/validation/2026-12-18-gnn-vs-cfd.md`) found a mean |Cl error| of 0.25, against 0.06
 for thin-airfoil theory, and Cd often negative. This page explains why, what the code now
-offers to fix it, and how to run the experiments on a Mac or on Colab.
+offers to fix it, and how to run the experiments on a local CPU or on Colab.
 
 ## Why the forces are wrong
 
@@ -68,7 +68,7 @@ the nearest points), so compare Cd within one tool, not across them.
 
 Every step after 0 is a choice point: look at the numbers before going on.
 
-**0. The "before" numbers** (Mac):
+**0. The "before" numbers** (local CPU):
 
 ```bash
 python scripts/evaluate_gnn.py --split test --out forces/results_gnn_test_baseline.json
@@ -120,7 +120,7 @@ aero-lab-agent then needs its NumPy model to learn the context encoder and to re
 
 ## Results so far (21 December 2026)
 
-Step 0 (baseline, 200 test sims) and step 1 (ablation, 40 val sims) are done, on the Mac.
+Step 0 (baseline, 200 test sims) and step 1 (ablation, 40 val sims) are done, on a local CPU.
 Baseline on the test set: Cl MAE 0.225 (Spearman 0.944), Cd MAE 0.0664 against a mean CFD Cd of
 0.0127, 85/200 negative Cd, wall speed 0.118 U. The ablation runs use 100 sims and 15 epochs,
 seed 42, so they are undertrained next to the published model (50 epochs, all sims).
@@ -176,7 +176,7 @@ statistics and layer-normalises the pooled vector. Rerun with the same settings 
 ### Longer runs: 300 sims, 50 epochs (22 December 2026)
 
 Surface weight alone against both flags (fixed encoder), 300 train sims, 50 epochs, seed 42,
-trained in parallel on the Mac (~7 h), evaluated on the same 40 val sims as above.
+trained in parallel on a local CPU (~7 h), evaluated on the same 40 val sims as above.
 
 | run | Cl MAE | Cl Spearman | Cd MAE | negative Cd | wall speed / U | surface pressure error | pressure error, all points |
 |---|---|---|---|---|---|---|---|
@@ -207,7 +207,7 @@ Mean Cd split, predicted against CFD: pressure +0.0010 vs +0.0068 and viscous +0
 ### Full training, test set (23 December 2026)
 
 Both flags, all training sims, 50 epochs, seeds 42, 43, 44 on a Colab T4 (~1.5–2 h per seed),
-best epochs 44–45. Evaluated on the 200 test sims on the Mac (`--device cpu`: the checkpoints
+best epochs 44–45. Evaluated on the 200 test sims on a local CPU (`--device cpu`: the checkpoints
 record `cuda`).
 
 | | Cl MAE | Cl Spearman | Cd MAE | Cd Spearman | negative Cd | wall speed / U | pressure error, all / surface |
@@ -289,7 +289,7 @@ Check that `data/Dataset/manifest.json` exists after the download (`splits.simul
 reads it). The graph cache stays on the Colab disk, not Drive: it is too big for Drive and
 fast to rebuild.
 
-## Running on the Mac
+## Running locally (CPU)
 
 Same commands without `--device cuda`. The published run took ~8 h for 50 epochs on CPU;
 `--graph-cache data/graph_cache` saves the k-NN rebuild after epoch 1 (needs ~16 GB free).

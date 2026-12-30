@@ -1,6 +1,6 @@
 # Drag from the field: the wall-shear output
 
-Step 2 of the drag plan. The goal is a GNN whose fields and forces agree: the drag you get by
+Step 2 of the drag work. The goal is a GNN whose fields and forces agree: the drag obtained by
 integrating its predicted surface quantities should match the CFD. The bar is the scalar
 baseline from step 1 ([force-baseline.md](force-baseline.md)): test Cd MAE 0.0006.
 
@@ -64,7 +64,7 @@ python scripts/evaluate_gnn.py --limit 40 \
     --out forces/results_gnn_h32_l4_k8_gc16_lr0.001_s42_sw1_ws1_long300.json
 ```
 
-Cost: about 7 h on the Mac CPU (no credits), or under 1 h on a Colab T4.
+Cost: about 7 h on a local CPU (no Colab credits), or under 1 h on a Colab T4.
 
 Compare with `results_gnn_h32_l4_k8_gc16_lr0.001_s42_sw1_long300.json` (same 40 val sims, no
 shear output): Cd_v MAE 0.0051, 2 of 40 negative Cd_v, Cd MAE 0.023, Cl MAE 0.097.
@@ -79,7 +79,7 @@ Pressure drag is untouched by this step, so total Cd will still be off: that is 
 
 ## Pilot result (25 December 2026)
 
-T's Mac run, seed 42, 300 train sims, 50 epochs, the same 40 val sims as the run without the
+Local CPU run, seed 42, 300 train sims, 50 epochs, the same 40 val sims as the run without the
 shear output. Reference points on these 40 sims: predicting the training mean of Cd_v scores
 0.00055 (the table's 0.0005 was the test-set figure), and the step 1 quadratic model 0.00019.
 
@@ -99,7 +99,7 @@ Mean Cd split with the shear output, predicted vs CFD: pressure 0.0163 vs 0.0068
   shared layers have to serve the shear too.
 - **Verdict:** the "Cl clearly worse" row of the table: no 3-seed run on this setting.
 
-### Next: two Mac runs in parallel
+### Next: two local runs in parallel
 
 One isolates the loss weight, one the capacity:
 
@@ -181,7 +181,7 @@ viscosity changes.
 - A 3-epoch CPU smoke run on 2 real sims with `--panel-pressure --wall-shear-weight 1
   --hidden-channels 64` went through caching, training, checkpointing and `evaluate_gnn.py`.
 
-**Pilot** (Mac, run B's settings plus the panel pressure):
+**Pilot** (local CPU, run B's settings plus the panel pressure):
 
 ```bash
 python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
@@ -198,13 +198,13 @@ per sim, ~13 min for 40).
 
 | on the 40 val sims, against run B | next |
 |---|---|
-| Cd_p mean within ±0.002 of the CFD (0.0068), Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09 | full-data 3-seed run (Colab, ask first) |
+| Cd_p mean within ±0.002 of the CFD (0.0068), Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09 | full-data 3-seed run (Colab) |
 | pressure drag better but Cd MAE ≥ 0.010 | look at which cases fail (likely high angle, separated) before step 4 |
 | pressure drag no better, or Cl clearly worse | stop: the correction is not easier to learn than the pressure |
 
 ### Panel-pressure pilot result (26 December 2026)
 
-T's Mac run, `--hidden-channels 64 --wall-shear-weight 1 --panel-pressure`, same 40 val sims
+Local CPU run, `--hidden-channels 64 --wall-shear-weight 1 --panel-pressure`, same 40 val sims
 (`results_gnn_h64_l4_k8_gc16_lr0.001_s42_sw1_ws1_pp_long300.json`):
 
 | | Cd_v MAE | Cl MAE | Cd MAE | negative Cd | Cd_p mean (CFD 0.0068) | pressure, all points / surface |
@@ -253,7 +253,7 @@ python scripts/evaluate_gnn.py --limit 40 \
 
 | on the 40 val sims | next |
 |---|---|
-| Cd MAE below 45 m/s close to the faster cases (≤ 0.010), overall Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09, faster cases no worse | full-data 3-seed run (Colab, ask first) |
+| Cd MAE below 45 m/s close to the faster cases (≤ 0.010), overall Cd MAE < 0.010, negative Cd ≤ 2/40, Cl MAE ≤ 0.09, faster cases no worse | full-data 3-seed run (Colab) |
 | slow cases better but a bias in Cd_p remains at all speeds (−0.005 above 45 m/s now) | step 4, the Cd loss, aimed at that bias |
 | slow cases no better | the cause is physical (lower Re, more separation), not the scaling: weight them or add data |
 
@@ -271,7 +271,7 @@ The speed problem is gone: Cd MAE 0.0059 below 45 m/s and 0.0062 above. Cd ranki
 (Spearman 0.74). What is left is a bias in pressure drag, +0.0025 on average, that grows with
 thickness (correlation 0.57) and angle (+0.0066 at 10–16°); the worst cases are 16–20% thick at
 9–11°, about +0.011 too high. One outlier is a separated case (5% thick, −4.4°, CFD Cd 0.046,
-predicted ~0). This matches the second row of the table above: step 4 next, on the Mac.
+predicted ~0). This matches the second row of the table above: step 4 next, on the local CPU.
 
 ## Step 4: the Cd loss
 
@@ -312,7 +312,7 @@ per graph within a batch; only surface pressure (and shear) get a gradient; the 
 run without the shear output. 3-epoch CPU smoke run on 2 sims through training and
 `evaluate_gnn.py`.
 
-**Pilot** (the freestream-units run plus the Cd loss; same cost, ~7 h on the Mac):
+**Pilot** (the freestream-units run plus the Cd loss; same cost, ~7 h on a local CPU):
 
 ```bash
 python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
@@ -325,7 +325,7 @@ python scripts/evaluate_gnn.py --limit 40 \
 
 | on the 40 val sims | next |
 |---|---|
-| Cd_p bias within ±0.002, Cd MAE < 0.0061, Cl MAE and field errors no more than ~5% worse | full-data 3-seed run with the Cd loss (Colab, ask first) |
+| Cd_p bias within ±0.002, Cd MAE < 0.0061, Cl MAE and field errors no more than ~5% worse | full-data 3-seed run with the Cd loss (Colab) |
 | Cd better but the fields or Cl clearly worse | try `--cd-weight 0.3` |
 | Cd no better | drop the loss; the freestream-units model goes to the 3-seed run as it is |
 
@@ -355,7 +355,7 @@ weights, `DragTerm(lift=True)`; matches AirfRANS's Cl exactly; the cache gains `
 sim). With both, the loss constrains the whole surface force, not one component. Run name gains
 `_cl{w}`.
 
-Two runs at once on the Mac, same as runs A and B (each ~7 h; ~10 h side by side):
+Two runs at once on a local CPU, same as runs A and B (each ~7 h; ~10 h side by side):
 
 ```bash
 python scripts/train_gnn.py --limit 300 --epochs 50 --surface-weight 1 --global-context 16 \
@@ -372,7 +372,7 @@ epoch, and the write is atomic, so the two runs can share the cache. Evaluate ea
 
 | on the 40 val sims | next |
 |---|---|
-| a run with Cd MAE ≤ 0.003, Cl MAE ≤ 0.045, surface p ≤ 8.5% | that run's settings go to the 3-seed full run (Colab, ask first) |
+| a run with Cd MAE ≤ 0.003, Cl MAE ≤ 0.045, surface p ≤ 8.5% | that run's settings go to the 3-seed full run (Colab) |
 | only the Cl term helps Cl | keep both terms; tune their weights |
 | neither keeps Cl and fields | the freestream-units model goes forward as it is, with the scalar baseline for Cd |
 
@@ -406,7 +406,7 @@ grows with U²).
   the same. A trust-gate check on strong panel suction peaks would catch them without retraining.
 - Cd from the model (0.0021) is still worse than the scalar baseline on the same sims (0.00146).
 
-**Decision (T, 28 December):** take the `--cd-weight 0.1 --cl-weight 0.1` model to the 3-seed
+**Decision (28 December):** take the `--cd-weight 0.1 --cl-weight 0.1` model to the 3-seed
 full run, accepting the surface Cp miss at high angle for the lift and drag gains. Notebook:
 [colab_train_forces_v3.ipynb](../colab_train_forces_v3.ipynb). Its first epoch builds every graph
 with the panel method (~15–20 s a sim on CPU), so seed 42 starts slowly; seeds 43 and 44 read the
@@ -416,15 +416,15 @@ cache.
 ~9 h (6 h of it building the 800 graphs, ~27 s each on Colab's CPU). `train_gnn.py --resume`
 continues a cut-off run: every epoch saves the run's state to `<run>.last.pt` beside the best
 checkpoint (model, optimiser, history, best val loss, RNG), and the settings must match except
-device, workers and epoch count, so a Colab run can be finished on the Mac. Seed 44 is cheapest on
-the Mac: a new Colab session would download the data and rebuild every graph again (~9 h, ~16
-CU), while the Mac already has ~340 of the graphs cached and costs nothing (~2.5 h to build the
+device, workers and epoch count, so a Colab run can be finished locally. Seed 44 is cheapest to train
+locally: a new Colab session would download the data and rebuild every graph again (~9 h, ~16
+CU), while the local machine already has ~340 of the graphs cached and costs nothing (~2.5 h to build the
 rest, then ~20 min an epoch, ~20 h in all; it can be split over nights with `--resume`).
 
 ## forces-v3: full training, test set (29 December 2026)
 
 Cd 0.1 + Cl 0.1 model, all 720 training sims, 50 epochs, seeds 42, 43, 44 (42 and 43 on a Colab
-T4, best epochs 46–49). Evaluated on the 200 test sims on the Mac. Results:
+T4, best epochs 46–49). Evaluated on the 200 test sims on a local CPU. Results:
 `data/results/forces/results_gnn_forces_v3_test_{s42,ensemble}.json`.
 
 | | Cl MAE (max) | Cd MAE (max) | Cd Spearman | negative Cd | pressure error, all / surface |
