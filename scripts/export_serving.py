@@ -30,7 +30,15 @@ import numpy as np
 import torch
 
 from afrans.config import CACHE_DIR, CKPT_DIR, DATA_ROOT, TrainConfig
-from afrans.graph_dataset import build_graph
+from afrans.graph_dataset import (
+    PRESSURE,
+    build_graph,
+    freestream_scale,
+    inflow_speed,
+    panel_inputs,
+    speed_factors,
+)
+from afrans.panel import order_polyline
 from afrans.inference import load_gnn, predict_case
 from afrans.metrics import relative_l2
 from afrans.serving import save_case, save_model
@@ -106,16 +114,29 @@ def main():
         pos, sdf, normals = s.position, s.sdf, s.normals
         aoa, u_inf = float(s.angle_of_attack), float(s.inlet_velocity)
         truth = np.concatenate([s.velocity, s.pressure, s.nu_t], axis=-1)
-        save_case(out / "cases" / f"{i}.npz", pos, sdf, normals, s.surface, truth)
+        outline = None
+        if cfg.panel_pressure:   # the serving path needs the outline to run the panel method
+            segments = np.asarray(s.airfoil.lines).reshape(-1, 3)[:, 1:]
+            outline = s.airfoil_position[order_polyline(s.airfoil_position, segments)]
+        save_case(out / "cases" / f"{i}.npz", pos, sdf, normals, s.surface, truth, outline=outline)
 
-        # evaluation path, exactly as evaluate_gnn.py / export_web.py run it
-        data = build_graph(names[i], norm, k=cfg.k_neighbors)
+        # evaluation path, exactly as evaluate_gnn.py runs it
+        data = build_graph(names[i], norm, k=cfg.k_neighbors, panel=cfg.panel_pressure)
+        if cfg.panel_pressure:
+            data = panel_inputs(data, norm)
+        if cfg.freestream_units:
+            data = freestream_scale(data, norm)
         with torch.no_grad():
             y_eval = norm.inverse_target(model(data.x, data.edge_index, surface=data.surface).numpy())
+        if cfg.freestream_units:
+            y_eval = y_eval / speed_factors(inflow_speed(data.x, norm))
+        if cfg.panel_pressure:
+            y_eval[:, PRESSURE] += data.p_inv.numpy()[:, 0]
 
         # serve-path check: the arrays exactly as the API will load them
         y_serve = predict_case(model, cfg, norm, pos.astype(np.float32), sdf.astype(np.float32),
-                               normals.astype(np.float32), aoa, u_inf, surface=s.surface)
+                               normals.astype(np.float32), aoa, u_inf, surface=s.surface,
+                               outline=outline)
         e_eval, e_serve = relative_l2(y_eval, truth), relative_l2(y_serve, truth)
         print(f"  case {i:3d}  aoa {np.degrees(aoa):6.2f}  rel L2 eval {np.round(e_eval, 4)}  "
               f"serve {np.round(e_serve, 4)}  ({time.time() - t0:.0f}s)")
