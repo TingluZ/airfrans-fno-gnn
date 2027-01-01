@@ -70,7 +70,7 @@ Its results are in the graph ablation below.
 
 ### Results
 
-All numbers below are from the AirfRANS test set.  Validation-set numbers were checked against these and matched within a few percentage points across every channel, confirming the tuning process didn't overfit to val.
+All numbers below are from the AirfRANS test set. Validation-set numbers were checked against these and were within 7 percentage points on every channel (the largest gap is the GNN's surface pressure, 60.7% on validation and 53.7% on test), so the tuning did not overfit to the validation set.
 
 **Model summary**
 
@@ -81,8 +81,10 @@ All numbers below are from the AirfRANS test set.  Validation-set numbers were c
 
 FNO trains far faster but infers slower — its inference cost is dominated
 by Delaunay triangulation and grid interpolation over ~180k mesh points. 
-GNN's training is the expensive side as a k-NN graph is rebuilt every epoch, every simulation,
-but inference is cheaper: a smaller model plus a faster k-NN build.
+GNN's training is the expensive side: the 8.2 h was measured when the k-NN graph was rebuilt
+every epoch, for every simulation (about half of each epoch). `train_gnn.py --graph-cache`,
+added later for Part 2, builds each graph once and reuses it. GNN inference is cheaper:
+a smaller model plus a faster k-NN build.
 
 **Point-space error, by target channel**
 
@@ -96,7 +98,26 @@ but inference is cheaper: a smaller model plus a faster k-NN build.
 *(GNN = SAGEConv on the k-NN graph. All-points columns are relative L2, ‖pred − true‖ / ‖true‖ per simulation,
 averaged over simulations. Surface columns are surface RMSE divided by the channel's training-set std
 (`ref_norm` in `metrics.relative_l2`): velocity and `nu_t` are exactly zero at the wall, so a relative L2
-there would divide by zero. The density-loss and graph-ablation tables below use the same two metrics.)*
+there would divide by zero. The density-loss and graph-ablation tables below use the same two metrics.
+About 0.8% of mesh points lie just outside the FNO's grid box; they take the value at the nearest box edge.
+Extrapolating linearly there instead, as first published, changes no number in the table.)*
+
+**Lift, drag and surface pressure coefficient.** Both models scored the way Part 2 scores the
+retrained GNN (`evaluate.py --split test`, `evaluate_gnn.py --split test`): Cl and Cd integrated
+from the predicted fields with AirfRANS's own force code, and the surface pressure error in Cp,
+which, unlike the kinematic-pressure column above, does not grow with the inflow speed squared.
+
+| | FNO | GNN |
+|---|---:|---:|
+| Cl MAE (Spearman with CFD) | 0.387 (0.63) | 0.225 (0.94) |
+| Cd MAE (Spearman with CFD); mean CFD Cd 0.0127 | 0.059 (0.50) | 0.066 (−0.65) |
+| simulations with negative Cd | 113 / 200 | 85 / 200 |
+| wall speed / U (CFD: 0) | 0.59 | 0.12 |
+| surface Cp RMSE, median (mean) | 0.75 (1.21) | 0.60 (0.84) |
+
+Neither model gives usable forces: both drag errors are about five times the mean Cd. The GNN's
+lift is clearly better and ranks cases well; the FNO's wall speed is 59% of the freestream,
+the grid's boundary-layer problem seen directly. Part 2 fixes the GNN's forces.
 
 GNN wins every channel, both over all points and at the surface — especially at the surface
 , where FNO's fixed-resolution grid structurally cannot
@@ -113,22 +134,33 @@ These are the originally published models. The GNN retrained for lift and drag i
 FNO requires interpolating features from points to a regular grid, then interpolating
 the grid output back to points. This point-grid-point transformation introduces an error
 floor: even with a perfect model, no amount of training can push the error below what this
-round trip alone costs. I measured this directly, before training any model, by round-tripping
-the true fields through the grid and back:
+round trip alone costs. It can be measured directly, without any model, by round-tripping
+the true CFD fields through the grid and back (`scripts/grid_floor.py`, 200 test simulations,
+the same metrics as the results tables):
 
-| Grid res  | vx (all pts) | pressure (all pts) | vx (surface) | pressure (surface) |
-|-----------|-------------:|--------------------:|--------------:|---------------------:|
-| 128×64    | 49.3%        | 26.1%                | 117.9%        | 62.3%                 |
-| 256×128   | 32.3%        | 13.0%                | 100.7%        | 34.3%                 |
-| 512×256   | 22.1%        | 10.2%                |  81.0%        | 30.2%                 |
+| Grid res  | vx (all pts) | pressure (all pts) | vx (surface) | pressure (surface) | surface Cp RMSE (median) | Cl MAE |
+|-----------|-------------:|-------------------:|-------------:|-------------------:|-------------------------:|-------:|
+| 128×64    | 40.8%        | 57.9%              | 123.3%       | 73.3%              | 0.39                     | 0.19   |
+| 256×128   | 30.5%        | 31.2%              | 106.4%       | 44.6%              | 0.23                     | 0.10   |
+| 512×256   | 24.0%        | 26.7%              |  87.7%       | 42.6%              | 0.20                     | 0.05   |
 
-*(relative MAE / std, averaged over 3 training simulations. This is a different metric from the result tables,
-so compare how it changes with resolution rather than its values against the model errors.)*
+*(My first version of this table, used to choose the resolution, measured relative MAE / std on 3 training
+simulations, so it could not be compared with the model errors; this one can. All four channels are in
+`data/results/original/grid_floor.json`.)*
 
-256×128 was chosen because it's the point of diminishing returns: 128×64→256×128 roughly
-halves the error, but 256×128→512×256 costs 4× the disk space for a much smaller gain.
-More importantly, the **surface** floor barely moves with resolution at all. `n_modes=(32, 64)` was chosen to match the
+256×128 was chosen as the point of diminishing returns: 128×64→256×128 roughly halves the
+pressure error, but 256×128→512×256 costs 4× the disk space for a much smaller gain in pressure.
+Surface velocity keeps improving with resolution but stays above 85% even at 512×256, because
+the boundary layer is thinner than a grid cell. `n_modes=(32, 64)` was chosen to match the
 grid's 2:1 aspect ratio, so the FNO resolves the same physical wavelength in both directions.
+
+Set beside the trained FNO at 256×128, the floor separates the grid's share of the error from the
+model's. Surface `vx` (115.5% vs. a floor of 106.4%) is almost all grid. Surface pressure
+(Cp RMSE 0.75 vs. 0.23) and lift (Cl MAE 0.39 vs. 0.10) are mostly the model. Drag cannot be
+recovered from grid-interpolated fields at any of these resolutions: the floor's Cd MAE is
+0.010 to 0.024, close to the mean Cd itself, and its sign flips in 4 to 82 of 200 cases,
+not monotonically with resolution, because the friction part is a velocity gradient at the
+wall that the grid cannot resolve.
 
 Also, the regular grid makes FNO struggle at the surface. During CFD simulation, the mesh needs to be much denser near the surface than far field, in order to better simulate the complex boundary layer. When interpolating these mesh points into a regular grid, there is more information lost near the surface. While there is a trade-off on the grid resolution, as discussed before, we also need to consider the importance of the grid cells near the surface. Therefore a density-weighted loss is introduced, weighting each grid cell's contribution
 to the training loss by how many real mesh points map into it. Measured on the validation
@@ -140,6 +172,9 @@ split, before vs. after:
 | vy       | 79.3%             | 63.0%             | 32.0%               | 62.7%              |
 | pressure | 78.4%             | 85.2%             | 94.0%               | 86.7%              |
 | nu_t     | 64.7%             | 58.1%             | 55.1%               | 53.0%              |
+
+*(The "before" run also trained without gradient clipping; "after" used a clip norm of 1.0. Both
+were single runs with seed 42, so the table mixes the two changes.)*
 
 Three of four channels improved. Pressure got slightly worse overall despite improving at
 the surface, and `vy` at the surface got clearly worse even though its own all-points number
@@ -530,6 +565,11 @@ jupyter notebook comparison.ipynb
 # final numbers on the true held-out test set (run once)
 jupyter notebook run_testset.ipynb
 
+# the same test-set metrics for both Part 1 models: fields, surface Cp RMSE, Cl and Cd
+python scripts/evaluate.py --split test        # FNO -> original/results_fno_test.json
+python scripts/evaluate_gnn.py --split test    # GNN -> original/results_gnn_test.json
+python scripts/grid_floor.py                   # FNO error floor: CFD fields through the grid and back
+
 # Part 2: forces-v3 (or colab_train_forces_v3.ipynb on a GPU), then its test-set Cl/Cd
 python scripts/train_gnn.py --surface-weight 1 --global-context 16 --hidden-channels 64 \
     --wall-shear-weight 1 --panel-pressure --freestream-units --cd-weight 0.1 --cl-weight 0.1 \
@@ -577,7 +617,8 @@ airfrans-fno-gnn/
 │   ├── build_cache.py       # build the FNO's grid cache (once per resolution)
 │   ├── train.py             # train the FNO
 │   ├── train_gnn.py         # train the GNN (force options: see Part 2; --resume continues a run)
-│   ├── evaluate.py          # FNO point-space evaluation
+│   ├── evaluate.py          # FNO fields + Cl/Cd, same metrics as evaluate_gnn.py
+│   ├── grid_floor.py        # the FNO's error floor: the grid round trip applied to the CFD fields
 │   ├── evaluate_gnn.py      # GNN fields + Cl/Cd, single model or seed ensemble
 │   ├── precompute_forces.py # CFD Cl/Cd of every simulation -> data/results/forces/cfd_coefficients.json
 │   ├── force_baseline.py    # scalar Cl/Cd baselines vs the GNN on the test set

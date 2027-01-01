@@ -2,14 +2,14 @@
 Grid dataset:
 AirfRANS point clouds pre-interpolated onto a regular grid.
 """
-import torch
 import numpy as np
-from torch.utils.data import Dataset
+import torch
 from scipy.spatial import Delaunay
-from afrans.cache import load_grid_cache
-from afrans.interpolate import point_to_grid
-from afrans.config import GridConfig, FEATURES, POS, TARGETS
+from torch.utils.data import Dataset
 
+from afrans.cache import load_grid_cache
+from afrans.config import FEATURES, POS, TARGETS, GridConfig
+from afrans.interpolate import features_to_grid, point_to_grid
 
 
 class AirfRANSGridDataset(Dataset):
@@ -33,10 +33,12 @@ class AirfRANSGridDataset(Dataset):
             sim = dataset[i]
             p = sim[:, POS]
             tri = Delaunay(p)
-            x_norm = normaliser.transform_feature(sim[:, FEATURES])
-            y_norm = normaliser.transform_target(sim[:, TARGETS])
-            x_grids.append(point_to_grid(x_norm, tri, gx, gy))
-            y_grids.append(point_to_grid(y_norm, tri, gx, gy))
+            # interpolate raw values, then normalise: the same order as the cache
+            # (see interpolate.features_to_grid), so cells outside the hull match it
+            x_grids.append(features_to_grid(sim[:, FEATURES], tri, normaliser, cfg))
+            y_raw = point_to_grid(sim[:, TARGETS], tri, gx, gy, fill_value=0.0)
+            y_grids.append(((y_raw - normaliser.target_mean.reshape(-1, 1, 1))
+                            / normaliser.target_std.reshape(-1, 1, 1)).astype(np.float32))
             if keep_points:
                 pos.append(torch.from_numpy(p.astype(np.float32)))
                 y_pts.append(torch.from_numpy(sim[:, TARGETS].astype(np.float32)))
