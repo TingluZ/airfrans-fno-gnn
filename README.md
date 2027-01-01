@@ -70,7 +70,7 @@ Its results are in the graph ablation below.
 
 ### Results
 
-All numbers below are from the AirfRANS test set.  Validation-set numbers were checked against these and matched within a few percentage points across every channel, confirming the tuning process didn't overfit to val.
+All numbers below are from the AirfRANS test set. Validation-set numbers were checked against these and were within 7 percentage points on every channel (the largest gap is the GNN's surface pressure, 60.7% on validation and 53.7% on test), so the tuning did not overfit to the validation set.
 
 **Model summary**
 
@@ -81,8 +81,10 @@ All numbers below are from the AirfRANS test set.  Validation-set numbers were c
 
 FNO trains far faster but infers slower — its inference cost is dominated
 by Delaunay triangulation and grid interpolation over ~180k mesh points. 
-GNN's training is the expensive side as a k-NN graph is rebuilt every epoch, every simulation,
-but inference is cheaper: a smaller model plus a faster k-NN build.
+GNN's training is the expensive side: the 8.2 h was measured when the k-NN graph was rebuilt
+every epoch, for every simulation (about half of each epoch). `train_gnn.py --graph-cache`,
+added later for Part 2, builds each graph once and reuses it. GNN inference is cheaper:
+a smaller model plus a faster k-NN build.
 
 **Point-space error, by target channel**
 
@@ -530,6 +532,11 @@ jupyter notebook comparison.ipynb
 # final numbers on the true held-out test set (run once)
 jupyter notebook run_testset.ipynb
 
+# the same test-set metrics for both Part 1 models: fields, surface Cp RMSE, Cl and Cd
+python scripts/evaluate.py --split test        # FNO -> original/results_fno_test.json
+python scripts/evaluate_gnn.py --split test    # GNN -> original/results_gnn_test.json
+python scripts/grid_floor.py                   # FNO error floor: CFD fields through the grid and back
+
 # Part 2: forces-v3 (or colab_train_forces_v3.ipynb on a GPU), then its test-set Cl/Cd
 python scripts/train_gnn.py --surface-weight 1 --global-context 16 --hidden-channels 64 \
     --wall-shear-weight 1 --panel-pressure --freestream-units --cd-weight 0.1 --cl-weight 0.1 \
@@ -577,7 +584,8 @@ airfrans-fno-gnn/
 │   ├── build_cache.py       # build the FNO's grid cache (once per resolution)
 │   ├── train.py             # train the FNO
 │   ├── train_gnn.py         # train the GNN (force options: see Part 2; --resume continues a run)
-│   ├── evaluate.py          # FNO point-space evaluation
+│   ├── evaluate.py          # FNO fields + Cl/Cd, same metrics as evaluate_gnn.py
+│   ├── grid_floor.py        # the FNO's error floor: the grid round trip applied to the CFD fields
 │   ├── evaluate_gnn.py      # GNN fields + Cl/Cd, single model or seed ensemble
 │   ├── precompute_forces.py # CFD Cl/Cd of every simulation -> data/results/forces/cfd_coefficients.json
 │   ├── force_baseline.py    # scalar Cl/Cd baselines vs the GNN on the test set
